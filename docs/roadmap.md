@@ -15139,11 +15139,23 @@ a correct feature count and a correct extent, and a blank canvas.
 
 Two things about that transform were never explained. It worked
 correctly in the OTHER direction in the same session, and the
-project's `transformContext().coordinateOperations()` was `{}`. It
-does not reproduce in a fresh project on the same QGIS 4.2.2 build,
-where both directions transform correctly. Setting the project CRS to
-EPSG:32643 made the contours appear, which confirmed the cause
-without explaining it.
+project's `transformContext().coordinateOperations()` was `{}`.
+Setting the project CRS to EPSG:32643 made the contours appear, which
+confirmed the cause without explaining it.
+
+**It was that project, not the installation.** Confirmed on
+2026-11-04 in the maintainer's own QGIS, in a fresh blank project
+with its CRS left at EPSG:4326: Contours, Hypsometric Tint and
+Combined Hillshade were run over the same DEM at default settings and
+all three drew. Hypsometric Tint and Combined Hillshade still return
+EPSG:32643, so both NEEDED the 4326 -> 32643 transform and both got
+it. The same pair transforms correctly in a headless harness on the
+same 4.2.2 build. Whatever had gone wrong lived in that one project,
+which was never saved to disk, so the cause cannot now be recovered.
+
+That bounds the exposure for the four tools still returning UTM: the
+failure needs a project already in that state, and a new project is
+not in it. It does not remove the exposure.
 
 ### The fix, and the design collision under it
 
