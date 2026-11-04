@@ -459,3 +459,120 @@ class TestGenerateContours(QgisTestCase):
             layer.labeling().rootRule().children()[0].filterExpression(),
             _index_filter(DEFAULT_INTERVAL, DEFAULT_INDEX_EVERY)
         )
+
+
+    def test_the_layer_comes_back_in_the_dems_own_crs(self):
+
+        """
+        Not in the UTM zone the contouring ran in.
+
+        A layer handed back in a far-off zone has to be reprojected by
+        the project on every draw. On 2026-11-03 a project whose own
+        CRS was EPSG:4326 showed a blank canvas over 14,623 perfectly
+        good contours, because its transform into that zone returned
+        its input unchanged and the canvas then asked for features in
+        a box a few metres across. In the DEM's own CRS there is no
+        transform to go wrong.
+        """
+
+        layer = self._generate(interval=50.0)
+
+        self.assertEqual(layer.crs().authid(), self.dem.crs().authid())
+
+
+    def test_the_contouring_still_runs_in_a_projected_crs(self):
+
+        """
+        The negative control for the test above. Coming back in the
+        DEM's CRS must not mean the contouring HAPPENED there - a
+        geographic CRS would make gdal:contour's metre interval
+        meaningless.
+        """
+
+        seen = []
+        real_clip = contours.clip_and_reproject_dem
+
+        def recording(*args, **kwargs):
+            clipped = real_clip(*args, **kwargs)
+            seen.append(
+                (clipped.crs().authid(), clipped.crs().isGeographic())
+            )
+            return clipped
+
+        with patch.object(contours, "clip_and_reproject_dem", recording):
+            layer = self._generate(interval=50.0)
+
+        self.assertEqual(len(seen), 1)
+
+        authid, contoured_in_degrees = seen[0]
+
+        # A UTM zone: 326xx north of the equator, 327xx south of it.
+        # The synthetic cone sits in the SOUTHERN hemisphere, so
+        # testing for 326 alone fails - as it did on first run.
+        self.assertRegex(authid, r"^EPSG:32[67]\d\d$")
+
+        # The point of the test: metres, not degrees.
+        self.assertFalse(contoured_in_degrees)
+
+        self.assertNotEqual(authid, layer.crs().authid())
+
+
+    def test_the_label_mask_names_the_layer_that_is_returned(self):
+
+        """
+        The mask references its symbol layers by LAYER id, so styling
+        has to happen after the reprojection. Styling first would
+        leave every reference naming a layer the caller never
+        receives, and no gap would be cut for the label to sit in.
+        """
+
+        layer = self._generate(interval=50.0)
+
+        # Each step in its own local - see
+        # test_the_label_cuts_a_gap_in_the_line_rather_than_sitting_on_it
+        # for the segfault that chaining these causes.
+        labeling = layer.labeling()
+        rule = labeling.rootRule().children()[0]
+        settings = rule.settings()
+        text_format = settings.format()
+        mask = text_format.mask()
+
+        layer_ids = {
+            reference.layerId()
+            for reference in mask.maskedSymbolLayers()
+        }
+
+        self.assertEqual(layer_ids, {layer.id()})
+
+
+    def test_a_canvas_rect_finds_every_feature(self):
+
+        """
+        The symptom itself: a project asks the layer for the features
+        inside the visible rectangle and gets none of them.
+        """
+
+        layer = self._generate(interval=50.0)
+
+        found = len(list(layer.getFeatures(
+            QgsFeatureRequest().setFilterRect(layer.extent())
+        )))
+
+        self.assertEqual(found, layer.featureCount())
+
+
+    def test_a_dem_already_in_the_contouring_crs_is_not_reprojected(self):
+
+        """
+        The common map-sheet case, where the DEM is already in the
+        zone the clip would warp it to. Nothing should be paid for it.
+        """
+
+        layer = self._generate(interval=50.0)
+
+        with patch.object(contours, "processing") as fake_processing:
+
+            unchanged = contours._back_to_source_crs(layer, layer.crs())
+
+        self.assertIs(unchanged, layer)
+        fake_processing.run.assert_not_called()

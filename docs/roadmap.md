@@ -15083,3 +15083,141 @@ the pruning a no-op fails both registry tests.
 
 Both suites pass on QGIS 4.2.2 and 3.44.12. This closes every finding
 from the 2026-11-02 review.
+
+---
+
+## Contours came back in a UTM zone, and could be invisible there (2026-11-04)
+
+Reported as "now contour lines are not displayed. hypsometric tint is
+ok". The layer was correct in every respect that is easy to check: a
+valid layer in the project, ticked, opacity 1.0, SourceOver, no
+scale-based visibility, 14,623 features, a `QgsRuleBasedRenderer`
+with an active ELSE rule so nothing could fall through unstyled,
+symbols `#8a5a2b` at 0.35 mm and 0.15 mm with both symbol layers
+enabled, and a GeoPackage whose rtree held all 14,623 rows. Rendered
+headless from the algorithm's own output it drew perfectly, both in
+its own CRS and reprojected into EPSG:4326.
+
+### Three wrong diagnoses before the right one
+
+Worth recording, because each looked convincing and each wasted time.
+
+**Stacking order.** `terrain/contours.py`'s `default_insert_position`
+puts the layer at the BOTTOM of the tree while
+`terrain/tanaka_contours.py` - the other line layer - puts it at the
+top, so a new Contours layer lands under the Hypsometric Tint raster.
+Confirmed live. Ruled out by the maintainer, who had already tested
+with the tint removed and with the layer dragged to the top. **Still
+unfixed, still a real inconsistency.**
+
+**The UTM zone being invalid.** The DEM spans 72.95E to 81.02E and
+was warped entirely into zone 43N, whose range is 72E to 78E, giving
+eastings out to 1,069,734. Plausible, and wrong as stated: the
+geometry reprojects back cleanly and drew at the eastern edge.
+
+**The GeoPackage spatial index.** Also wrong: `getFeatures()` with no
+filter and with the layer's own extent both returned all 14,623, and
+the rtree table held 14,623 rows.
+
+### What it actually was
+
+One diagnostic separated it in a single step - ask the layer for the
+features inside the canvas rectangle, and compare against the same
+call with the layer's own extent:
+
+    A features in the layer's OWN extent: 14623
+    B features with no filter at all    : 14623
+    canvas ext : 72.656,30.243 : 81.596,38.443
+    request rect: 72.7,30.2 : 81.6,38.4
+    C features in that rect: 0
+
+The request rect is in DEGREES. `QgsCoordinateTransform(EPSG:4326,
+EPSG:32643, project).transformBoundingBox()` returned its input
+unchanged, so QGIS asked for features in a box a few metres across
+near the zone origin and got none of them. No exception, no warning,
+a correct feature count and a correct extent, and a blank canvas.
+
+Two things about that transform were never explained. It worked
+correctly in the OTHER direction in the same session, and the
+project's `transformContext().coordinateOperations()` was `{}`. It
+does not reproduce in a fresh project on the same QGIS 4.2.2 build,
+where both directions transform correctly. Setting the project CRS to
+EPSG:32643 made the contours appear, which confirmed the cause
+without explaining it.
+
+### The fix, and the design collision under it
+
+`clip_and_reproject_dem()` picks the UTM zone from the CENTRE of the
+extent and never looks at how WIDE the extent is. That was right for
+every tool it was written for - Tanaka Contours, Line of Sight,
+Viewshed - all of which are map-sheet tools. Contours is the first
+terrain tool whose stated purpose is country-sized extents, so it is
+the first to hit the limit, and that collision arrived with Contours
+itself.
+
+`generate_contours()` now reprojects its output back into the DEM's
+own CRS through `native:reprojectlayer` before styling. The
+contouring still happens in the UTM zone, because gdal:contour's
+interval is in metres and would be meaningless in degrees; only the
+result moves. A layer that comes back in the CRS its DEM was already
+in needs no transform to draw, so it cannot be defeated by one.
+
+Placed after the feature-count guard, so a run about to be refused
+does not pay for a reprojection, and BEFORE styling, because the
+label mask names its symbol layers by LAYER ID - styling first would
+leave every reference pointing at a layer the caller never receives.
+A no-op when the DEM is already in the zone, which is the ordinary
+map-sheet case.
+
+### Verified on the real path
+
+Against the maintainer's own 27496 x 20487 DEM, through the offscreen
+`AlgorithmWidget`, into a project whose CRS is EPSG:4326 - the
+configuration that was blank:
+
+    CRS       : EPSG:4326   (was EPSG:32643)
+    features  : 14623
+    extent    : 72.952,31.846 : 81.017,36.824
+    features inside the canvas rect: 14623 of 14623
+    non-white sampled pixels: 43591
+
+The extent now matches the DEM's own bounds, and the query that
+returned 0 returns everything.
+
+### Count
+
+    before   2094 tests
+    after    2099 tests
+
+Five new tests: the output CRS, a negative control proving the
+contouring still HAPPENS in a projected CRS, the label mask naming
+the layer actually returned, the canvas-rect query that was the
+symptom, and the no-op when the DEM is already in the zone.
+
+The negative control earned its place immediately by failing: it
+asserted `EPSG:326xx` and got `EPSG:32737`, because the synthetic
+cone DEM sits in the SOUTHERN hemisphere, where UTM zones are 327xx.
+It now tests `isGeographic()` is False, which is the property that
+actually matters, and accepts either hemisphere.
+
+That failure also produced a segfault on QGIS 3.44 - the suite
+reported its result and then died on the way out, with 4.2.2 clean
+on the identical failure. unittest retains a failure's traceback for
+the report, and those frames held the clipped DEM and the contour
+layer; anything still holding a GDAL-backed layer at GDAL shutdown
+segfaults on 3.44. Same mechanism as the 2026-10-26 entry on
+`_terrain_base.generate()`. A failing test can therefore produce TWO
+symptoms on 3.44, and the segfault is the louder one - fix the
+assertion before chasing it.
+
+Both suites pass on QGIS 4.2.2 and 3.44.12, 2099 tests each, clean
+exit.
+
+### Still open
+
+This fixes Contours only. **Tanaka Contours, Hypsometric Tint,
+Combined Hillshade, Line of Sight and Viewshed all still hand back
+output in the UTM zone** and would go blank in that same project the
+same way. Whether they get the same treatment is a separate decision,
+not least because for a map-sheet tool the UTM output is arguably the
+more useful result.

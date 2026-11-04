@@ -382,6 +382,53 @@ of no use to anyone reading the history.
   offscreen `AlgorithmWidget` and assert the output's renderer type
   is the plugin's and not a default.
 
+- **A layer handed back in a far-off CRS can be invisible with no
+  error anywhere, and the usual checks all pass.** Reported as
+  "contour lines are not displayed". The layer was valid, ticked,
+  opacity 1.0, 14,623 features, a rule-based renderer with an active
+  ELSE rule, a fully populated GeoPackage rtree, and it rendered
+  perfectly headless. What failed was one coordinate transform inside
+  the maintainer's project: `QgsCoordinateTransform(EPSG:4326,
+  EPSG:32643, project).transformBoundingBox(canvas_extent)` returned
+  its input UNCHANGED - degrees back rather than metres - so the
+  canvas asked for features in a box a few metres across near the
+  zone origin and got none. No exception, correct feature count,
+  correct extent, blank canvas.
+
+  The one diagnostic that localises this in a single step:
+
+      rect = QgsCoordinateTransform(
+          canvas.mapSettings().destinationCrs(), layer.crs(), project
+      ).transformBoundingBox(canvas.extent())
+
+      len(list(layer.getFeatures(
+          QgsFeatureRequest().setFilterRect(rect))))          # 0
+      len(list(layer.getFeatures(
+          QgsFeatureRequest().setFilterRect(layer.extent()))))  # 14623
+
+  One returning 0 and the other everything points at the transform
+  and nothing else. Check that before the renderer, the style, the
+  stacking order or the spatial index - all four were investigated
+  first here, and all four were innocent.
+
+  Why that transform degraded silently was never established. It
+  worked in the OTHER direction in the same session, and the
+  project's `transformContext().coordinateOperations()` was `{}`. It
+  does not reproduce in a fresh project on the same QGIS 4.2.2 build.
+  The lesson for the plugin is the cheaper one: **a layer returned in
+  the CRS its source was already in cannot be defeated by a transform
+  that is never needed.** `generate_contours()` now reprojects back
+  to the DEM's CRS before styling - before, because the label mask
+  names its symbol layers by LAYER ID, and styling first leaves those
+  references naming a layer the caller never receives.
+
+  Note that `clip_and_reproject_dem()` picks its UTM zone from the
+  CENTRE of the extent with no regard for how WIDE that extent is.
+  Fine for the map-sheet tools it was written for; not fine for
+  Contours, whose stated purpose is country-sized extents. An
+  8-degree DEM went entirely into zone 43N (range 72E-78E) with
+  eastings out to 1,069,734. Found 2026-11-04.
+
 ---
 
 ## QGIS 3.44 compatibility (branch `qgis-3.44-compat`)

@@ -360,6 +360,85 @@ def default_insert_position(project, layer):
     )
 
 
+def _back_to_source_crs(layer, target_crs, feedback=None, context=None):
+
+    """
+    Reproject the contour lines back into target_crs - the CRS of the
+    DEM they were derived from - and return the layer to hand back.
+
+    The contouring itself has to happen in a projected, metric CRS, so
+    clip_and_reproject_dem warps the DEM into the UTM zone of the
+    extent's CENTRE and gdal:contour emits lines in that zone. Handing
+    those lines back as the result is what this undoes, for two
+    reasons found on a live run on 2026-11-03.
+
+    The first is correctness. The zone is chosen from one point, with
+    no regard for how WIDE the extent is, and Contours is the only
+    terrain tool whose whole purpose is country-sized extents (see
+    this module's own docstring). A DEM spanning 72.95E to 81.02E -
+    eight degrees, three zones - was warped entirely into zone 43N,
+    whose honest range is 72E to 78E, putting the eastern edge at an
+    easting of 1,069,734 where a UTM easting should stay near 500,000.
+    The projection still computes there, but the result is stretched
+    and sits well outside the zone's declared area of use.
+
+    The second is that it made the layer invisible. In a project whose
+    own CRS was EPSG:4326, QGIS's transform from the project CRS into
+    that zone returned its input unchanged, so the canvas asked for
+    features in a box a few metres across near the zone origin and got
+    none of the 14,623 that were there. Correct feature count, correct
+    extent, nothing ever drawn, and no error anywhere. Why that
+    transform degraded silently was never established - the project's
+    transform context was empty - but a layer that comes back in the
+    CRS its DEM was already in does not need the transform at all.
+
+    A no-op when the DEM is already in the zone, which is the common
+    map-sheet case, so nothing is paid for the usual run.
+    """
+
+    if layer.crs() == target_crs:
+        return layer
+
+    result = processing.run(
+        "native:reprojectlayer",
+        {
+            "INPUT": layer,
+            "TARGET_CRS": target_crs,
+            "OUTPUT": QgsProcessing.TEMPORARY_OUTPUT,
+        },
+        feedback=feedback,
+        context=context
+    )
+
+    reprojected = result["OUTPUT"]
+
+    # Processing hands back either a live layer or a path to one,
+    # depending on how the destination resolved. Both are normal; only
+    # a string needs opening.
+    if isinstance(reprojected, str):
+
+        reprojected = QgsVectorLayer(
+            reprojected,
+            OUTPUT_LAYER_NAME,
+            "ogr"
+        )
+
+    if not reprojected.isValid():
+
+        raise ValueError(
+            "Could not reproject the contours from "
+            f"{layer.crs().authid()} back to {target_crs.authid()}. "
+            "The contours were generated, but could not be returned "
+            "in the DEM's own coordinate system."
+        )
+
+    # native:reprojectlayer names its output "Reprojected"; the result
+    # is still the Contours layer.
+    reprojected.setName(OUTPUT_LAYER_NAME)
+
+    return reprojected
+
+
 def generate_contours(
     dem_layer,
     extent,
@@ -378,6 +457,11 @@ def generate_contours(
     layer, or None if `feedback` reported a cancellation partway -
     see terrain/_progress.py for why that is None rather than a
     raise.
+
+    The layer comes back in dem_layer's OWN CRS, not in the UTM zone
+    the contouring ran in - see _back_to_source_crs() for why that
+    matters, and for the live run where it decided whether the result
+    was visible at all.
     """
 
     if interval <= 0:
@@ -455,6 +539,21 @@ def generate_contours(
             f"interval from {interval:g} m to about {suggested:g} m, "
             "or narrow the extent."
         )
+
+    # Back into the DEM's own CRS before styling, so the label mask
+    # below references the symbol layers of the layer actually
+    # returned - the mask names them by LAYER ID, and reprojecting
+    # afterwards would leave those references pointing at a layer the
+    # caller never sees.
+    layer = _back_to_source_crs(
+        layer,
+        dem_layer.crs(),
+        feedback=feedback,
+        context=context
+    )
+
+    if cancelled(feedback):
+        return None
 
     layer.setRenderer(
         _build_renderer(colour, interval, index_every)

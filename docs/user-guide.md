@@ -359,6 +359,21 @@ the ground.
 
 It is only a suggestion. Type whatever you need.
 
+**The contours come back in your DEM's own coordinate system.** The
+contouring itself has to happen in metres, so the plugin projects the
+DEM into its local UTM zone first, draws the lines there, and then
+brings them back. The layer you get sits in the same coordinate system
+as the DEM you pointed at, so QGIS never has to convert it in order to
+draw it.
+
+That matters on a wide area. A UTM zone is six degrees of longitude
+wide, and a DEM spanning more than that has no single zone that suits
+all of it. A layer left in one of those zones has to be converted on
+every redraw, and if that conversion goes wrong the lines can land in
+the wrong place — or not appear at all — while the layer still reports
+the right number of features. Coming back in the DEM's own system
+avoids the conversion entirely.
+
 ## Tanaka Contours
 
 Click the illuminated-rings icon to generate **Tanaka contours** — contour
