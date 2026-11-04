@@ -15233,3 +15233,156 @@ output in the UTM zone** and would go blank in that same project the
 same way. Whether they get the same treatment is a separate decision,
 not least because for a map-sheet tool the UTM output is arguably the
 more useful result.
+
+
+## Tanaka's size refusal was not up front, and the guide said it was (2026-11-04)
+
+Reported live, immediately after the Contours fix above: *"presently
+when I try the Tanaka contours, it does a run, fails in the execution
+and then says the DEM is too large"*.
+
+The question asked was whether the refusal was meant to come in
+advance or after the run. The answer was after, and it should have
+been in advance.
+
+### What the code did
+
+`generate_tanaka_contours()` called, in order:
+
+1. `_clip_and_reproject()` — the gdalwarp.
+2. `_band_min_max()` — band statistics on the warped raster.
+3. `_generate_contour_segments()` — and `MAX_DEM_PIXELS` was checked
+   as the first statement **inside** that function.
+
+So the check could not have run before the warp: it was made on the
+*clipped* DEM, which does not exist until the warp has finished. On
+the reported DEM that meant waiting through the whole expensive part
+of the job to be told the job had never been possible.
+
+### The numbers that made it indefensible
+
+    source DEM          29,034 x 17,921 = 520,318,314 pixels  (EPSG:4326)
+    MAX_DEM_PIXELS                        500,000,000
+    warped raster       27,496 x 20,487 = 563,310,552 pixels
+
+**The source DEM was already over the limit**, and its pixel count
+is in the file header. A check on the source would have refused the
+run instantly, read nothing, and warped nothing.
+
+### Three places overclaimed
+
+- `docs/user-guide.md` — "**A run that could not finish is refused up
+  front, with the numbers.** Rather than appearing to hang…". This
+  promised precisely the behaviour the report described. The most
+  serious of the three, because a user reads it and concludes the
+  plugin is broken when it does the opposite.
+- `terrain/tanaka_contours.py`'s limits comment — "a cheap pre-check,
+  run BEFORE contouring, so that a DEM too big to contour at all
+  never starts". True of the contouring; read as the run.
+- `_generate_contour_segments()`'s docstring — "The pixel check runs
+  first, before any contouring". Accurate and incomplete: it omitted
+  that the warp and the band statistics both precede it.
+
+All three were written from inside the function, where the claim is
+true. None was written from the user's side of the run, where it is
+false. That is the transferable lesson: **a guard placed in the
+function that does the work is not a pre-check, however early in that
+function it sits.** What counts as "up front" is measured from the
+start of the run, not from the start of the callee.
+
+### The fix
+
+Two new functions in `terrain/tanaka_contours.py`, called from
+`generate_tanaka_contours()` before `_clip_and_reproject()`:
+
+`_source_pixels_in_extent()` works out how many of the **source**
+DEM's own pixels fall inside the requested extent, from
+`rasterUnitsPerPixelX/Y()` and the extent — arithmetic on the header,
+no pixel read.
+
+`_refuse_if_source_dem_too_large()` raises on that estimate.
+
+The exact check inside `_generate_contour_segments()` **stays**, and
+is still the only one that refuses on its own authority. Both are
+needed: the warp changes the count and here it grew it, 520 M to
+563 M, so a source-side check alone would let that case through.
+
+### Why the estimate declines to refuse rather than guessing
+
+A wrong refusal is worse than a late one, so
+`_source_pixels_in_extent()` returns `None` — and the caller then
+says nothing — whenever the figure cannot be trusted: no usable pixel
+size, a transform that throws, or an extent that does not meet the
+DEM at all.
+
+That last case is the one that matters, and it is there because of
+the entry directly above this one. A `QgsCoordinateTransform` that
+silently returns its input unchanged is not hypothetical; it cost a
+session on the same day. A dead transform hands back the wrong units,
+the resulting box lands nowhere near the DEM, the intersection is
+empty, and the guard stays quiet. The requested box is also
+intersected with the DEM's own extent before anything is divided, so
+the estimate can never exceed `width x height` however badly the
+transform behaved.
+
+Late, never wrong.
+
+### Verified on the reported DEM
+
+Through the real algorithm, `militarycartographytools:tanakacontours`,
+on the same 520 MP India DEM at the defaults:
+
+    source DEM: 29,034 x 17,921 = 520,318,314 pixels EPSG:4326
+    refused after 0.01 s
+    This DEM is too large to contour: the area you asked for covers
+    about 520,318,314 of its pixels, against a limit of 500,000,000.
+    Nothing has been read yet - that count comes from the DEM's own
+    pixel size. ...
+
+And the other half, which is what a guard like this gets wrong — a
+map-sheet extent of that same over-limit DEM, 76.0–76.4E, 33.0–33.3N:
+
+    ran in 1.1 s
+    valid    : True
+    features : 18,388
+
+Narrowing the extent is the guide's own advice for a refused run, so
+it had to keep working, and it does. The guard counts the pixels
+asked for, not the DEM's total.
+
+### Count
+
+    before   2099 tests
+    after    2108 tests
+
+Nine new tests in `TestSourceDemPixelGuard`: the estimate equals the
+DEM's own pixel count; an empty extent means the whole DEM; a
+narrowed extent counts only what it covers; the estimate is clamped
+to the DEM (the safety property the whole guard rests on); an extent
+that misses the DEM returns `None` rather than refusing; an
+untrustworthy estimate does not refuse; a too-large DEM is refused
+**before** `_clip_and_reproject` is called at all (the mock records
+zero calls — this is the test the report earned); a narrow extent of
+a too-large DEM still runs; and an ordinary run is not refused.
+
+Both suites pass on QGIS 4.2.2 and 3.44.12, 2108 tests each, clean
+exit.
+
+### Documentation
+
+`docs/user-guide.md` no longer claims the refusal is up front in
+general. It now separates the two: the pixel refusal appears at once
+because it is arithmetic on the header, the segment refusal cannot
+because the segment count is not knowable until the contour lines
+exist, and a DEM that only becomes too large after the clip is
+refused at that point. The §13 troubleshooting card carries the same
+split. Both code comments were corrected to say where each check
+runs and why it takes two.
+
+### Still open
+
+Contours has its own guard, `MAX_CONTOUR_FEATURES`, and it is
+inherently post-hoc: it counts the features the contouring produced,
+which cannot be known in advance. Nothing to move there. No other
+terrain tool has a size guard at all, and whether any of them needs
+one has not been asked.

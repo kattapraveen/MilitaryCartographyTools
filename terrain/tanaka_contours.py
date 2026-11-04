@@ -16,6 +16,7 @@ from collections import defaultdict
 import processing
 
 from qgis.core import (
+    QgsCoordinateTransform,
     QgsFeature,
     QgsField,
     QgsLineSymbol,
@@ -32,6 +33,7 @@ from qgis.PyQt.QtGui import QPainter
 from ._dem_utils import (
     band_min_max as _band_min_max,
     clip_and_reproject_dem as _clip_and_reproject,
+    transform_context as _transform_context,
 )
 from ._hypsometric_ramp import (
     hypsometric_color as _hypsometric_color,
@@ -126,17 +128,125 @@ ILLUMINATION_SMOOTHING_WINDOW = 9
 # cannot: a 300 km square at the defaults is ~3.6 M, Kenya at the
 # defaults ~23 M, Tanzania ~38 M.
 #
-# MAX_DEM_PIXELS is a cheap pre-check, run BEFORE contouring, so that
-# a DEM too big to contour at all never starts. It has to be far more
-# generous than the segment limit implies, because at this point the
-# interval is not yet accounted for - a 300 km square (100 MP) at a
-# 200 m interval is only ~360 k segments and must be allowed through.
-# 500 MP permits roughly a 670 km square at SRTM 30 m whatever the
-# interval, and still catches the cases that prompted this: Tanzania
-# is ~1,600 MP and the extent in the live report was ~1,290 MP.
+# MAX_DEM_PIXELS is a cheap pre-check, and it is checked TWICE,
+# because until 2026-11-04 it was checked only in the place that
+# could not help.
+#
+# First up front in generate_tanaka_contours(), against an estimate
+# of how many of the SOURCE DEM's own pixels fall inside the
+# requested extent - arithmetic off the raster header, nothing read -
+# so a job that cannot finish is turned away before the warp instead
+# of after it. Then again inside _generate_contour_segments(), on the
+# clipped DEM, where the count is exact. Both are needed: the warp
+# changes the count and can grow it, and did on the DEM in the live
+# report, where 520,318,314 source pixels became 563,310,552 warped.
+#
+# Only the exact check refuses on its own authority. The up-front one
+# declines to refuse whenever its estimate cannot be trusted, since a
+# wrong refusal is worse than a late one - see
+# _source_pixels_in_extent() for the cases and why.
+#
+# The limit itself has to be far more generous than the segment limit
+# implies, because at this point the interval is not yet accounted
+# for - a 300 km square (100 MP) at a 200 m interval is only ~360 k
+# segments and must be allowed through. 500 MP permits roughly a
+# 670 km square at SRTM 30 m whatever the interval, and still catches
+# the cases that prompted this: Tanzania is ~1,600 MP and the extent
+# in the live report was ~1,290 MP.
 MAX_SEGMENT_COUNT = 2_000_000
 
 MAX_DEM_PIXELS = 500_000_000
+
+
+def _source_pixels_in_extent(dem_layer, extent, extent_crs, context=None):
+
+    """
+    How many of dem_layer's OWN pixels fall inside `extent`: the work
+    the warp is about to do, worked out from the raster header and
+    some arithmetic, with no pixel read.
+
+    Returns None when the number cannot be trusted, and the caller
+    then declines to refuse on it. This figure is only ever used to
+    turn a job away, and a wrong refusal is worse than a late one -
+    the exact check in _generate_contour_segments() is still there to
+    catch anything this lets through. The untrusted cases are a
+    missing or unusable pixel size, an extent transform that throws,
+    and an extent that does not meet the DEM at all.
+
+    A dead transform is a real possibility, not a theoretical one: a
+    QgsCoordinateTransform that silently returns its input unchanged
+    cost a session on 2026-11-04 (see docs/roadmap.md). That is why
+    the requested box is intersected with the DEM's own extent before
+    anything is divided. The estimate can then never exceed the DEM's
+    width x height however the transform behaved, and a transform
+    that hands back the wrong units lands outside the DEM entirely
+    and returns None - late, never wrong.
+    """
+
+    units_x = dem_layer.rasterUnitsPerPixelX()
+    units_y = dem_layer.rasterUnitsPerPixelY()
+
+    if units_x <= 0 or units_y <= 0:
+        return None
+
+    dem_extent = dem_layer.extent()
+
+    if extent is None or extent.isEmpty():
+        requested = dem_extent
+
+    elif extent_crs == dem_layer.crs():
+        requested = extent
+
+    else:
+
+        try:
+            requested = QgsCoordinateTransform(
+                extent_crs,
+                dem_layer.crs(),
+                _transform_context(context)
+            ).transformBoundingBox(extent)
+
+        except Exception:
+            return None
+
+    wanted = requested.intersect(dem_extent)
+
+    if wanted.isEmpty():
+        return None
+
+    return (wanted.width() / units_x) * (wanted.height() / units_y)
+
+
+def _refuse_if_source_dem_too_large(
+    dem_layer, extent, extent_crs, context=None
+):
+
+    """
+    Raise before the warp when the source pixels inside the requested
+    extent already exceed MAX_DEM_PIXELS, so a job that was never
+    going to finish does not first spend a gdalwarp and a pass of
+    band statistics earning the right to be refused.
+
+    Silent when the estimate is untrustworthy - see
+    _source_pixels_in_extent().
+    """
+
+    pixels = _source_pixels_in_extent(
+        dem_layer, extent, extent_crs, context=context
+    )
+
+    if pixels is None or pixels <= MAX_DEM_PIXELS:
+        return
+
+    raise ValueError(
+        "This DEM is too large to contour: the area you asked for "
+        f"covers about {round(pixels):,} of its pixels, against a "
+        f"limit of {MAX_DEM_PIXELS:,}. Nothing has been read yet - "
+        "that count comes from the DEM's own pixel size. Clip the "
+        "DEM, or narrow the extent, to the area you actually need - "
+        "Tanaka contours are a map-sheet technique, and the "
+        "illumination they encode is invisible at national scale."
+    )
 
 
 def _round_up_nicely(value):
@@ -214,8 +324,12 @@ def _generate_contour_segments(
 
     Also refuses, with the real numbers, work that would not finish -
     see MAX_DEM_PIXELS and MAX_SEGMENT_COUNT above. The pixel check
-    runs first, before any contouring; the segment check runs between
-    the contouring and the split, where the count is exact.
+    here is the EXACT one, made against the clipped DEM this is
+    handed, and it runs before any contouring; what could be refused
+    from the source DEM's own header was already refused before the
+    clip, in generate_tanaka_contours(). The segment check runs
+    between the contouring and the split, where the count is
+    measured.
     """
 
     pixels = dem_layer.width() * dem_layer.height()
@@ -814,7 +928,27 @@ def generate_tanaka_contours(
     STYLE_ELEVATION_COLOR/STYLE_MONOCHROME/STYLE_ILLUMINATED_OVERLAY
     does. Returns the layer, or None if `feedback` reported a
     cancellation partway - see terrain/_progress.py.
+
+    Raises ValueError, before reading anything, when the source
+    pixels inside `extent` already exceed MAX_DEM_PIXELS. A run too
+    large to finish can still be refused later, once the clip has
+    made the count exact - see MAX_DEM_PIXELS for why it takes both.
     """
+
+    # Before the warp, not after it. The exact pixel check lives in
+    # _generate_contour_segments(), which only runs once the warp and
+    # the band statistics have finished - so on 2026-11-04 a live run
+    # over an India DEM spent the whole expensive part of the job
+    # before reporting that the job had never been possible. That
+    # DEM's own 520,318,314 pixels were already over the limit and
+    # knowable from its header. docs/user-guide.md promised this was
+    # refused up front; this is the line that makes that true.
+    _refuse_if_source_dem_too_large(
+        dem_layer,
+        extent,
+        extent_crs,
+        context=context
+    )
 
     # The warp, the contour, the split, and the per-segment
     # illumination pass, which is the slow one by a wide margin. All

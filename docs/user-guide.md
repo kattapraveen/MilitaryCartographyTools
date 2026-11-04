@@ -450,16 +450,25 @@ interval. Make sure an extent you typed or drew actually overlaps the
 DEM you picked: one left over from a different DEM will quietly produce
 nothing.
 
-**A run that could not finish is refused up front, with the numbers.**
-Rather than appearing to hang, the tool stops and tells you what you
-asked for: either "this DEM is too large to contour" with its pixel
-count, or "this would produce at least N segments" along with a contour
-interval that would bring it back into range. Every segment is sampled
-against the DEM twice, which is why the segment count — not the area —
-is what decides whether a run is feasible. Clipping the DEM is usually
-the better answer than coarsening the interval, since Tanaka contours
-are a map-sheet technique and the illumination they encode is invisible
-at national scale.
+**A run that could not finish is refused with the numbers, not left to
+hang.** The tool stops and tells you what you asked for: either "this
+DEM is too large to contour" with the pixel count, or "this would
+produce at least N segments" along with a contour interval that would
+bring it back into range. Every segment is sampled against the DEM
+twice, which is why the segment count — not the area — is what decides
+whether a run is feasible. Clipping the DEM is usually the better
+answer than coarsening the interval, since Tanaka contours are a
+map-sheet technique and the illumination they encode is invisible at
+national scale.
+
+**The pixel refusal appears straight away. The segment refusal cannot.**
+Too many pixels is arithmetic on the DEM's own header, so that message
+comes back at once, before any of the DEM is read. The number of
+segments is not knowable until the contour lines exist, so that refusal
+has to wait for the contouring and takes as long as that step does. A
+DEM that only becomes too large once it has been clipped — reprojecting
+a raster can grow it — is refused at that point rather than at the
+start.
 
 **If a run fails for some other reason, the error names the step that
 failed and the layer it failed on.** "Could not clip and reproject the DEM *name*" means the DEM

@@ -39,6 +39,8 @@ from MilitaryCartographyTools.terrain._hypsometric_ramp import (
 from MilitaryCartographyTools.terrain.tanaka_contours import (
     _apply_style,
     _predicted_segment_count,
+    _refuse_if_source_dem_too_large,
+    _source_pixels_in_extent,
     _round_up_nicely,
     _band_min_max,
     _build_output_layer,
@@ -1375,3 +1377,235 @@ class TestCostGuards(QgisTestCase):
 
         with self.assertRaises(ValueError):
             _predicted_segment_count(contour_layer, 0)
+
+
+class TestSourceDemPixelGuard(QgisTestCase):
+
+    """
+    A DEM too large to contour must be refused BEFORE the warp.
+
+    Reported live 2026-11-04: an India DEM of 520,318,314 pixels -
+    already over MAX_DEM_PIXELS - ran a full gdalwarp and a pass of
+    band statistics, and only then said it was too large. The guide
+    promised the refusal came up front. These tests are what makes
+    that sentence true.
+    """
+
+    def setUp(self):
+
+        super().setUp()
+
+        self._dem_path = build_synthetic_cone_dem(width=60, height=60)
+        self._dem = QgsRasterLayer(self._dem_path, "cone")
+
+
+    def tearDown(self):
+
+        self._dem = None
+
+        try:
+            os.remove(self._dem_path)
+        except OSError:
+            pass
+
+        super().tearDown()
+
+
+    def test_the_estimate_is_the_dems_own_pixel_count(self):
+
+        """
+        Asked for the whole DEM, the estimate must be the DEM's own
+        width x height - the number a pre-check has to beat to be
+        worth anything.
+        """
+
+        pixels = _source_pixels_in_extent(
+            self._dem,
+            self._dem.extent(),
+            self._dem.crs()
+        )
+
+        self.assertAlmostEqual(pixels, 60 * 60, delta=1.0)
+
+
+    def test_an_empty_extent_means_the_whole_dem(self):
+
+        pixels = _source_pixels_in_extent(
+            self._dem,
+            QgsRectangle(),
+            self._dem.crs()
+        )
+
+        self.assertAlmostEqual(pixels, 60 * 60, delta=1.0)
+
+
+    def test_a_narrowed_extent_counts_only_what_it_covers(self):
+
+        extent = self._dem.extent()
+
+        half = QgsRectangle(
+            extent.xMinimum(),
+            extent.yMinimum(),
+            extent.center().x(),
+            extent.center().y()
+        )
+
+        pixels = _source_pixels_in_extent(
+            self._dem,
+            half,
+            self._dem.crs()
+        )
+
+        self.assertAlmostEqual(pixels, 30 * 30, delta=2.0)
+
+
+    def test_the_estimate_is_clamped_to_the_dem(self):
+
+        """
+        The safety property the whole guard rests on. An extent far
+        larger than the DEM must not inflate the count, because a
+        transform handing back the wrong units is a thing that
+        happens (2026-11-04) and the result of this is only ever used
+        to refuse.
+        """
+
+        extent = self._dem.extent()
+
+        enormous = QgsRectangle(
+            extent.xMinimum() - 1_000_000,
+            extent.yMinimum() - 1_000_000,
+            extent.xMaximum() + 1_000_000,
+            extent.yMaximum() + 1_000_000
+        )
+
+        pixels = _source_pixels_in_extent(
+            self._dem,
+            enormous,
+            self._dem.crs()
+        )
+
+        self.assertLessEqual(pixels, 60 * 60 + 1.0)
+
+
+    def test_an_extent_that_misses_the_dem_refuses_to_guess(self):
+
+        """
+        None, not zero and not a refusal: this is the shape a dead or
+        wrong-units transform arrives in, and the exact check after
+        the clip is the one allowed to refuse.
+        """
+
+        extent = self._dem.extent()
+
+        elsewhere = QgsRectangle(
+            extent.xMaximum() + 10_000,
+            extent.yMaximum() + 10_000,
+            extent.xMaximum() + 20_000,
+            extent.yMaximum() + 20_000
+        )
+
+        self.assertIsNone(
+            _source_pixels_in_extent(
+                self._dem,
+                elsewhere,
+                self._dem.crs()
+            )
+        )
+
+
+    def test_an_untrustworthy_estimate_does_not_refuse(self):
+
+        extent = self._dem.extent()
+
+        elsewhere = QgsRectangle(
+            extent.xMaximum() + 10_000,
+            extent.yMaximum() + 10_000,
+            extent.xMaximum() + 20_000,
+            extent.yMaximum() + 20_000
+        )
+
+        with patch.object(tanaka_contours, "MAX_DEM_PIXELS", 1):
+
+            # No raise: a wrong refusal is worse than a late one.
+            _refuse_if_source_dem_too_large(
+                self._dem,
+                elsewhere,
+                self._dem.crs()
+            )
+
+
+    def test_a_too_large_dem_is_refused_before_the_warp(self):
+
+        """
+        The test the live report earned. _clip_and_reproject is the
+        gdalwarp; if the refusal still came after it, this mock would
+        record a call.
+        """
+
+        with patch.object(tanaka_contours, "MAX_DEM_PIXELS", 10):
+
+            with patch.object(
+                tanaka_contours, "_clip_and_reproject"
+            ) as never_warped:
+
+                with self.assertRaises(ValueError) as raised:
+
+                    generate_tanaka_contours(
+                        self._dem,
+                        self._dem.extent(),
+                        self._dem.crs()
+                    )
+
+        self.assertEqual(never_warped.call_count, 0)
+
+        message = str(raised.exception)
+
+        self.assertIn("too large to contour", message)
+        self.assertIn("3,600", message)    # the estimate, not a guess
+        self.assertIn("10", message)       # the limit
+
+
+    def test_a_narrow_extent_of_a_too_large_dem_still_runs(self):
+
+        """
+        The guard counts the pixels ASKED FOR, not the DEM's total.
+        Narrowing the extent is the guide's own advice for a refused
+        run, so it has to work.
+        """
+
+        extent = self._dem.extent()
+
+        quarter = QgsRectangle(
+            extent.xMinimum(),
+            extent.yMinimum(),
+            extent.center().x(),
+            extent.center().y()
+        )
+
+        # Over the limit whole (3,600), under it quartered (~900).
+        with patch.object(tanaka_contours, "MAX_DEM_PIXELS", 2_000):
+
+            layer = generate_tanaka_contours(
+                self._dem,
+                quarter,
+                self._dem.crs(),
+                interval=20.0,
+                segment_length=50.0
+            )
+
+        self.assertIsNotNone(layer)
+        self.assertTrue(layer.isValid())
+
+
+    def test_an_ordinary_run_is_not_refused(self):
+
+        layer = generate_tanaka_contours(
+            self._dem,
+            self._dem.extent(),
+            self._dem.crs(),
+            interval=20.0,
+            segment_length=50.0
+        )
+
+        self.assertIsNotNone(layer)
+        self.assertTrue(layer.isValid())
