@@ -56,7 +56,9 @@ Requires QGIS 3.44 or later.
   Hypsometric Tint, Combined (multi-directional) Hillshade, Line of
   Sight, and Viewshed (dead-ground analysis), all generated locally from
   your own DEM. The first four run as QGIS Processing algorithms, so they
-  also work from the Processing Toolbox and in a model.
+  also work from the Processing Toolbox and in a model. **DEM Mosaic**
+  joins neighbouring DEM tiles into one layer first, so none of them
+  stops at a tile boundary.
 - **Range Rings** — geodesic circles around any point layer, for marking
   an aircraft's radius of action. Several radii at once, each named, and
   a Run as Batch button for several sets of points.

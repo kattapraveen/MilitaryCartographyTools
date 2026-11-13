@@ -11,6 +11,7 @@ Military Cartography Tools
 """
 
 from .contours import ContoursAlgorithm
+from .dem_mosaic import DemMosaicAlgorithm
 from .hillshade_combination import HillshadeCombinationAlgorithm
 from .hypsometric_tint import HypsometricTintAlgorithm
 from .provider import MilitaryCartographyProvider, PROVIDER_ID
@@ -20,6 +21,7 @@ from .tanaka_contours import TanakaContoursAlgorithm
 
 __all__ = [
     "ContoursAlgorithm",
+    "DemMosaicAlgorithm",
     "HillshadeCombinationAlgorithm",
     "HypsometricTintAlgorithm",
     "MilitaryCartographyProvider",

@@ -905,3 +905,175 @@ class TestWiring(SensorCoverageTestCase):
             len(self._coverage_layers(LOW)),
             1
         )
+
+
+class TestCutOffByTheDemEdge(SensorCoverageTestCase):
+
+    """
+    Sensor coverage cut short by the edge of the DEM must say which
+    sensors, in ONE message. See viewshed.dem_edge_shortfall().
+
+    The fixture DEM is 60 pixels, about 660 m a side, so a sensor in
+    the middle has ~330 m of ground each way.
+    """
+
+    def _set_up_level(self, level=LOW):
+
+        apply_dialog_values(
+            self.iface, self.manager, self.dem_layer, [level.key]
+        )
+
+        return self._points_layer_in_project(level)
+
+
+    def test_coverage_inside_the_dem_says_nothing(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(points, self._lonlat_at(0.5), max_distance=200.0)
+
+        self.assertIsNotNone(self.manager.regenerate(LOW))
+        self.assertEqual(self.iface.messageBar().warnings, [])
+
+
+    def test_a_sensor_past_the_edge_is_named(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.5),
+            max_distance=200.0, designation="INSIDE"
+        )
+        self._add_sensor(
+            points, self._lonlat_at(0.9),
+            max_distance=300.0, designation="EDGE"
+        )
+
+        self.assertIsNotNone(self.manager.regenerate(LOW))
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 1)
+
+        _title, message = self.iface.messageBar().warnings[0]
+
+        self.assertIn("1 sensor on", message)
+        self.assertIn("reaches past the edge of the DEM", message)
+        self.assertIn("(EDGE)", message)
+        self.assertNotIn("INSIDE", message)
+        self.assertIn("DEM Mosaic", message)
+
+
+    def test_a_whole_laydown_past_the_edge_is_still_one_message(self):
+
+        points = self._set_up_level()
+
+        for index in range(7):
+
+            self._add_sensor(
+                points,
+                self._lonlat_at(0.2 + index * 0.1),
+                max_distance=2000.0,
+                designation=f"S{index}"
+            )
+
+        self.assertIsNotNone(self.manager.regenerate(LOW))
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 1)
+
+        _title, message = self.iface.messageBar().warnings[0]
+
+        self.assertIn("7 sensors on", message)
+        self.assertIn("reach past the edge of the DEM", message)
+        # Four named, the rest counted - a message bar is one line.
+        self.assertIn("S0, S1, S2, S3 and 3 more", message)
+
+
+    def test_unnamed_sensors_are_counted_not_listed_as_blanks(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.5),
+            max_distance=2000.0, designation=""
+        )
+
+        self.assertIsNotNone(self.manager.regenerate(LOW))
+
+        _title, message = self.iface.messageBar().warnings[0]
+
+        self.assertIn("1 sensor on", message)
+        self.assertNotIn("()", message)
+
+
+    def test_saving_again_with_nothing_changed_does_not_say_it_again(self):
+
+        """
+        Coverage regenerates on every save. The guide's own objection
+        to warning here at all, before 2026-11-13, was that "a message
+        on every regeneration would quickly become noise" - so it is
+        said once per change, not once per save.
+        """
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.9),
+            max_distance=300.0, designation="EDGE"
+        )
+
+        for _ in range(4):
+            self.manager.regenerate(LOW)
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 1)
+
+
+    def test_a_second_sensor_reaching_the_edge_is_news(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.9),
+            max_distance=300.0, designation="FIRST"
+        )
+
+        self.manager.regenerate(LOW)
+
+        self._add_sensor(
+            points, self._lonlat_at(0.1),
+            max_distance=300.0, designation="SECOND"
+        )
+
+        self.manager.regenerate(LOW)
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 2)
+        self.assertIn("SECOND", self.iface.messageBar().warnings[1][1])
+
+
+    def test_a_laydown_brought_back_inside_can_warn_again_later(self):
+
+        points = self._set_up_level()
+
+        edge = self._add_sensor(
+            points, self._lonlat_at(0.9),
+            max_distance=300.0, designation="EDGE"
+        )
+
+        self.manager.regenerate(LOW)
+
+        # Pulled back inside: nothing cut, nothing said - and the
+        # slate is clean.
+        points.dataProvider().changeAttributeValues(
+            {edge: {points.fields().indexOf("max_distance"): 50.0}}
+        )
+
+        self.manager.regenerate(LOW)
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 1)
+
+        points.dataProvider().changeAttributeValues(
+            {edge: {points.fields().indexOf("max_distance"): 300.0}}
+        )
+
+        self.manager.regenerate(LOW)
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 2)
+

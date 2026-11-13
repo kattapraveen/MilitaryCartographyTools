@@ -106,7 +106,7 @@ from qgis.PyQt.QtGui import QColor
 from ._layer_order import insert_in_stack, TOP
 from ..core.coordinate_utils import WGS84
 from ..core.text_format import build_text_format
-from .viewshed import visible_area_at_altitude
+from .viewshed import dem_edge_shortfall, visible_area_at_altitude
 
 
 # Radar propagation bends more than light does. The rest of this plugin
@@ -714,6 +714,42 @@ def _sensor_footprints(dem_layer, points_layer, level):
         footprints.append((affiliation, designation, combined))
 
     return footprints
+
+
+def sensors_cut_off_by_dem_edge(dem_layer, points_layer, level):
+
+    """
+    [(designation, shortfall)] for every sensor on points_layer whose
+    range runs past the edge of dem_layer - shortfall being
+    viewshed.dem_edge_shortfall()'s own list of (side, metres).
+
+    A sensor's footprint is cut back to the DEM's extent before it is
+    computed, deliberately (see viewshed._analysis_extent()), and a
+    merged perimeter gives no hint afterwards of which stretches are
+    the limit of a sensor and which are only the limit of the data.
+    This is what lets the manager say which sensors that applies to.
+
+    Sensors sitting outside the DEM altogether are not listed: they
+    draw no coverage at all, which is a different condition.
+    """
+
+    cut_off = []
+
+    for observation in _sensor_observations(points_layer, level):
+
+        point, _affiliation, designation = observation[:3]
+        max_distance = observation[5]
+
+        shortfall = dem_edge_shortfall(
+            dem_layer,
+            point,
+            max_distance
+        )
+
+        if shortfall:
+            cut_off.append((designation, shortfall))
+
+    return cut_off
 
 
 def _perimeter_segments(footprints):

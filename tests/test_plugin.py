@@ -105,6 +105,7 @@ class TestPluginLifecycle(QgisTestCase):
                     "Range Rings",
                 ],
                 "terrain_analysis": [
+                    "DEM Mosaic",
                     "Contours",
                     "Tanaka Contours",
                     "Hypsometric Tint",

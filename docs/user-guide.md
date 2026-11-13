@@ -17,6 +17,7 @@ military grid generation, and automated print-layout production.
 - [Military Layout Settings panel](#military-layout-settings-panel)
 - [Print-layout toolbar](#print-layout-toolbar)
 - [The four terrain tools open Processing dialogs](#the-four-terrain-tools-open-processing-dialogs)
+- [DEM Mosaic](#dem-mosaic)
 - [Contours](#contours)
 - [Tanaka Contours](#tanaka-contours)
 - [Hypsometric Tint](#hypsometric-tint)
@@ -71,7 +72,7 @@ Left to right:
 | Toggle switch | *(standalone)* | **Symbology Edition** — MIL-STD-2525D/APP-6D or MIL-STD-2525E/APP-6E; picks which standard newly added symbology layers use, see [below](#tactical-graphics---point-symbol-layers) |
 | 3×3 grid | **Grid** | UTM Grid, MGRS 100km Grid, Sub Grid (10km/5km/1km spacing, itself a nested flyout), Clear Grid |
 | Compass rose | **Navigation** | Coordinate Probe, Bearing / Range, Range Rings |
-| Layered peaks with a contour line | **Terrain Analysis** | Contours, Tanaka Contours, Hypsometric Tint, Hillshade Combinations, Line of Sight, Viewshed, Sensor Coverage, Regenerate Sensor Coverage |
+| Layered peaks with a contour line | **Terrain Analysis** | DEM Mosaic, Contours, Tanaka Contours, Hypsometric Tint, Hillshade Combinations, Line of Sight, Viewshed, Sensor Coverage, Regenerate Sensor Coverage |
 | Location pin | **Waypoints** | Import Waypoints, Export Waypoints |
 | Hexagonal frame with a centre dot | **NATO Symbols** | Every MIL-STD-2525D/E and APP-6D/E point symbol layer (Space, Air, Land, Sea Surface, Subsurface, Activities, SIGINT, Cyberspace) plus Control Measures |
 | Rectangular frame with a separate dot | **Non-NATO Symbols** | The nine layers of the separate non-NATO scheme — Land Units, Land Equipment, Control Measure Points, Mines and Obstacles, Mines and Obstacles (Lines), Aviation, Ammunition and FOL, Areas, Echelons; see [Non-NATO symbols](#non-nato-symbols) |
@@ -329,6 +330,64 @@ Generate the tint and then the contours, or the other way round, and
 the panel ends up the same either way. Only the terrain layers are
 placed like this; your grids and symbology are left exactly where they
 are, and so is any terrain layer you have moved yourself.
+
+---
+
+## DEM Mosaic
+
+Joins neighbouring DEM tiles into one layer, so the terrain tools can
+work across the boundaries between them.
+
+Every terrain tool reads **one** DEM layer. That is fine until the
+ground you care about crosses from one tile into the next. Put an
+observer near the edge of its tile and the viewshed stops in a straight
+line along that edge — even with the neighbouring tile loaded right
+beside it, because the tool never looks at a layer you did not pick.
+Join the tiles first, pick the mosaic as the DEM, and the tile
+boundaries stop existing. Only the true outer edge of your data is
+left.
+
+Click the tiles-and-contours icon, first in the Terrain Analysis
+dropdown. Like the four tools after it, it opens a Processing dialog.
+
+| Setting | What it does |
+|---|---|
+| DEM tiles to join | Tick every tile you want in the mosaic — two or more |
+| DEM Mosaic | Where to save it. Leave it as a temporary layer to try it out; choose a `.vrt` file to keep it |
+
+**Nothing is copied.** The mosaic is a small index file that points at
+your tiles, so it takes a moment to make however large they are, and it
+adds almost nothing to the disk. The other side of that is that it
+**stops working if the tiles are moved, renamed or deleted** — keep them
+where they are.
+
+**Save it as a `.vrt` file if you want it tomorrow.** A temporary mosaic
+is gone when QGIS closes, and the tool says so when you make one.
+
+**A mosaic does not make a run slower.** A terrain tool clips the DEM to
+the ground it needs before doing anything else, so it only ever reads
+the tiles that ground touches. A mosaic of a whole country costs a
+map-sheet run what a map-sheet DEM would. This is also why there is no
+tool here for *splitting* a DEM that is too large: narrow the **Extent**
+instead, and leave the data in one piece.
+
+Three things the tool checks, because each produces a mosaic that looks
+right and is not:
+
+- **The tiles must share one coordinate system.** If they do not, the
+  tool refuses and tells you which tile is in which. Reproject the odd
+  ones with **Raster → Projections → Warp (Reproject)**, then join the
+  results. QGIS's own Build Virtual Raster quietly leaves such tiles
+  out, which gives you a mosaic with a hole in it.
+- **Tiles that do not fill a rectangle leave a gap.** A mosaic is always
+  a rectangle. Three tiles in an L leave the fourth corner empty, and
+  the terrain tools read empty ground as **sea level** — so a viewshed
+  or sensor coverage reaching into the gap will be wrong there. The tool
+  warns you and says how much is empty. Add the missing tile if you have
+  it; otherwise keep your analysis clear of the gap.
+- **Tiles at different resolutions are allowed.** The mosaic takes the
+  finest. The coarser tiles are resampled to match and gain no detail
+  by it.
 
 ---
 
@@ -681,6 +740,15 @@ the observer actually is (sized from the max distance you've set), not
 tied to the current map canvas extent, and the tool stays active across
 repeated clicks until you select a different tool.
 
+**If the range runs past the edge of your DEM, the tool tells you.**
+Nothing beyond the DEM is analysed — the plugin will not invent
+visibility over ground it has no heights for — so the viewshed stops
+there, in a straight line. A message names the side and the distance:
+"the 5 km range runs past the edge of the DEM to the east by 1.8 km".
+That straight edge is the **edge of the data, not the edge of what can
+be seen**. If you hold the neighbouring tile, join the two with
+[DEM Mosaic](#dem-mosaic) and run against that; the edge goes away.
+
 ---
 
 ## Sensor Coverage
@@ -858,9 +926,20 @@ terrain you have loaded and its coverage stops at the DEM's edge — often
 tracing the DEM's own rectangle, straight edges and corners included.
 
 That straight edge is the tool telling you it **ran out of terrain**, not
-a coverage limit it worked out. There's no warning for it, deliberately:
-it's visible in the shape itself, and a message on every regeneration
-would quickly become noise. If a perimeter looks suspiciously
+a coverage limit it worked out.
+
+**The tool says so, once.** When a save leaves sensors reaching past the
+edge of the DEM, a message names them — up to four by designation, the
+rest counted. It appears when *which* sensors are cut off, or on which
+sides, has changed since it last told you, and not on every save:
+coverage regenerates each time you save, and a warning repeated each
+time would be noise you learned to ignore. So if you saw the message
+once and have only been nudging the same sensors since, its silence
+does not mean the edge has gone away.
+
+If you hold the neighbouring DEM tiles, join them with
+[DEM Mosaic](#dem-mosaic), then reopen Sensor Coverage and choose the
+mosaic as the DEM. Otherwise, if a perimeter looks suspiciously
 rectangular, check your range against your DEM's extent before reading
 anything into it.
 

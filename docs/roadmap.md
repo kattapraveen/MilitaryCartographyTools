@@ -15513,3 +15513,179 @@ Both suites pass on QGIS 4.2.2 and 3.44.12, 2127 tests each.
 The three analysis layers share a rank deliberately. If Line of Sight
 over Viewshed ever needs a fixed answer rather than "newest wins",
 give them distinct ranks - the mechanism is already there.
+
+
+## The DEM edge: a warning, a mosaic tool, and an earlier decision reversed (2026-11-13)
+
+Asked 2026-11-04, on the back of the DEM-size work above: *"the tools
+that use DEM for analysis (for e.g. sensor coverage) - they will clip
+at the end of DEM clip which is not a correct behaviour especially if
+there is a DEM tile next to it - can we do something about it?"*
+
+### What was already right
+
+The analysis stopping at the DEM's edge is deliberate and stays.
+`viewshed._analysis_extent()` intersects what the observer needs with
+the DEM's own extent, because without it `gdal:warpreproject` pads
+the difference with NoData, `_clamp_to_sea_level()` reads NoData as
+sea level, and `gdal_viewshed` reports it as visible - the 2026-08-20
+report of a 30 km sensor drawing a full 30 km footprint on a 9 km
+DEM. Inventing coverage past the data is strictly worse than
+stopping at it.
+
+### What was actually wrong
+
+Two things, and neither is the cut.
+
+**Every terrain tool reads exactly one raster layer.** A neighbouring
+tile loaded in the same project is never looked at.
+
+**The cut was silent.** A viewshed that stops in a straight line
+along a tile boundary looks finished.
+
+Four options were put to the maintainer; three were taken ("ok, let's
+do them"). The fourth - letting every terrain tool accept several DEM
+layers and mosaic them internally - was left alone as the most
+invasive and the least needed once a mosaic tool exists.
+
+### 1. The warning
+
+`viewshed.dem_edge_shortfall(dem_layer, observer_lonlat,
+max_distance)` returns `[(side, metres)]` for each side on which the
+range runs past the DEM. It changes nothing about the analysis; it
+measures the cut so the caller can say it happened.
+
+Measured against the range itself, not `_observer_extent()`'s padded
+clip box - that 10% margin is working room for the warp, and a range
+that fits while only its margin overhangs has lost nothing. An
+overrun under 1% of the range is not reported: a warning that fires
+on a 5 m overrun of a 1 km range teaches people to ignore it.
+
+Viewshed says it after each run that was cut: side, distance, that
+the straight edge is the end of the data and not of the view, and
+where the mosaic tool is.
+
+### An earlier decision, found late and reversed in part
+
+**Sensor Coverage had deliberately not warned about this**, and the
+user guide said so in as many words: *"There's no warning for it,
+deliberately: it's visible in the shape itself, and a message on
+every regeneration would quickly become noise."* That was not known
+when the warning was proposed or approved; it turned up when the
+guide was opened to document the change, after the code was written.
+
+The objection is right and is kept. Coverage regenerates on every
+save, so a laydown near a tile edge would have been told so on each
+one. What the old decision cost was that the cut was only
+discoverable by someone who already knew a straight edge meant
+something.
+
+So `SensorCoverageManager` warns **once per change**: when which
+sensors are cut, or on which sides, differs from the last time it
+said so, and otherwise stays quiet. One message for the layer, up to
+four sensors named and the rest counted. Nudging a sensor already cut
+on the same side says nothing new and so says nothing. The guide now
+says both halves, including that silence after the first message
+does not mean the edge has gone.
+
+The process point: **the guide is where this plugin records why a
+behaviour is the way it is, and it should have been read before
+proposing to change that behaviour**, not after.
+
+### 2. and 3. DEM Mosaic
+
+`terrain/dem_mosaic.py` and `algorithms/dem_mosaic.py`, first entry
+in the Terrain Analysis dropdown, `militarycartographytools:demmosaic`
+in the Toolbox.
+
+It wraps `gdal:buildvirtualraster`, which writes an XML index and
+copies no pixels. It is deliberately thin - QGIS already ships the
+tool under Raster > Miscellaneous. What it adds is refusing or
+flagging the inputs that give a mosaic that looks right and is not:
+
+- **Mixed coordinate systems are refused**, naming which tile is in
+  which. `gdalbuildvrt` skips such tiles with a line in a log and
+  hands back a mosaic with a hole in it.
+- **Tiles that do not fill their bounding rectangle draw a warning**
+  with the empty fraction. The hole is NoData, which the terrain
+  tools read as sea level - the 2026-08-20 mechanism again, by a new
+  route. A warning rather than a refusal because an L-shaped holding
+  is a legitimate thing to have.
+- **`SEPARATE` is forced off.** The GDAL algorithm's own default
+  stacks each input as a separate band, which is right for imagery
+  and gives a DEM mosaic holding only its first tile.
+- **The destination only accepts `.vrt`**, via a small
+  `VrtDestination` parameter modelled on the private class QGIS's own
+  algorithm defines for the same reason. A plain raster destination
+  defaults to `.tif` and would write VRT XML under that name.
+- **A temporary mosaic says it is temporary.**
+
+Highest resolution, nearest neighbour: joining a fine tile to a
+coarse one never degrades the fine one, and with tiles of one
+resolution every elevation is exactly the one in its tile.
+
+This is also the DEM-splitting question of 2026-10-20 turned round.
+Nobody needs to split: a tool that clips to an extent reads only the
+tiles that extent touches, so a mosaic of a country costs a map-sheet
+run what a map-sheet DEM would.
+
+### Verified on the real path
+
+Through `militarycartographytools:demmosaic` and
+`generate_viewshed()`, two abutting flat 200 x 200 tiles, observer
+~110 m inside the west tile's east edge, 1 km range, identical on
+QGIS 4.2.2 and 3.44.12:
+
+    west tile alone: east limit 37.3600 | visible 1.80 km2 | cut: to the east by 0.9 km
+    mosaic         : east limit 37.3680 | visible 3.14 km2 | cut: none
+
+37.3600 is the seam. 3.14 km2 is the whole circle on flat ground.
+
+### The icon
+
+`icons/dem_mosaic.svg`: four tiles with two contour lines running
+unbroken across the seams. The first draft used a closed ring centred
+on the seams, in `contours.svg`'s vocabulary, and read as a gunsight;
+the contours are open curves for that reason.
+
+### Count, and a crash that was not in the product
+
+    before   2127 tests
+    after    2172 tests
+
+Forty-five: 22 in `tests/test_dem_mosaic.py`, 14 in
+`tests/test_dem_edge_shortfall.py`, 2 in `test_viewshed_dialog.py`
+and 7 in `test_sensor_coverage_manager.py`.
+
+The first full run passed all its tests on both builds and
+**segfaulted on exit on QGIS 3.44** - exit 139 after `OK`. It was the
+`GDALClose` trap `docs/developer-guide.md` already documents, walked
+into anyway: the mosaic tests handed layer objects to
+`processing.run()` in tests that expect a refusal. Passing paths
+fixed one of the two refusal tests and not the other, because the
+helper still took layers as arguments and so still held them in a
+frame the refusal's traceback crossed. A refusal test now builds
+paths and never constructs a layer. The developer guide's entry has
+a third cause added, and the instruction that would have caught it at
+once: check the runner's exit code, not just the `OK`.
+
+A scratch harness built to bisect it crashed on every variant,
+including the successful runs, and for a reason of its own: importing
+`tests/qgis_test_case.py` starts the shared `QgsApplication`, so a
+script that also creates one has two. The bisect was redone inside
+the real runner. Worth knowing before trusting any standalone probe
+that imports the test package.
+
+### Still open
+
+- **Line of Sight** refuses outright when either point is off the
+  DEM and so has no silent cut to warn about - but it reads one
+  layer like the rest, and a mosaic is the answer there too. The
+  guide does not yet say so in the Line of Sight section.
+- **A sensor outside the DEM altogether is still skipped in
+  silence.** Different condition, not touched here.
+- **A raster stored in a GeoPackage** is a known case GDAL's tools
+  cannot read from QGIS; the mosaic's failure message names it but
+  nothing was tested against one.
+- The mosaic's own outer edge still cuts, and the warning still
+  says so. That is correct.

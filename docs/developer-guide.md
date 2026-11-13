@@ -270,6 +270,17 @@ of no use to anyone reading the history.
     alive, and the layer with it. Pass the file path instead, and
     Processing loads its own copy into the context, which owns and
     releases it.
+  - **Holding a layer anywhere in the frames a refusal passes
+    through.** Passing the path is not enough if the test still has
+    its own `QgsRasterLayer` for that file in a local - the traceback
+    keeps every frame it crossed, the calling ones included. Found
+    2026-11-13 in `tests/test_dem_mosaic.py`: a helper took layers,
+    handed `layer.source()` to `processing.run()`, and still crashed,
+    because the layers were arguments in the helper's own frame. A
+    test that expects a refusal should build paths and never
+    construct a layer at all. It bit one refusal test and not the
+    other in the same class, so a single clean test proves nothing
+    either - **check the runner's exit code, not just the `OK`**.
 
   To find the holder: `gc.collect()`, then walk `gc.get_objects()`
   for `QgsRasterLayer` instances and print `gc.get_referrers()` for

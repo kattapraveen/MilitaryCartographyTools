@@ -12,6 +12,10 @@ Combinations - moved here too, from the modal dialogs they used to
 be. Each still has its toolbar button; the button now opens the
 algorithm's own dialog.
 
+DEM Mosaic joined them on 2026-11-13. It generates nothing to look
+at - it joins DEM tiles into one layer for the other tools to read -
+so it shares none of the terrain base class and is a plain algorithm.
+
 Sensor Coverage stays a dialog. It is not one generator behind a
 form - it runs a viewshed per sensor through its own manager, and
 converting it is separate work.
@@ -29,6 +33,7 @@ from qgis.core import QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
 from .contours import ContoursAlgorithm
+from .dem_mosaic import DemMosaicAlgorithm
 from .hillshade_combination import HillshadeCombinationAlgorithm
 from .hypsometric_tint import HypsometricTintAlgorithm
 from .range_rings import RangeRingsAlgorithm
@@ -65,6 +70,10 @@ class MilitaryCartographyProvider(QgsProcessingProvider):
         return super().icon()
 
     def loadAlgorithms(self):
+
+        self.addAlgorithm(
+            DemMosaicAlgorithm()
+        )
 
         self.addAlgorithm(
             ContoursAlgorithm()

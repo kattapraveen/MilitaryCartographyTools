@@ -33,6 +33,7 @@ from .sensor_coverage import (
     dem_layer_for,
     generate_sensor_coverage,
     points_layer_name,
+    sensors_cut_off_by_dem_edge,
     SENSOR_LEVELS,
 )
 
@@ -40,6 +41,10 @@ from .sensor_coverage import (
 # Long enough to read a two-line sentence without hunting for it, short
 # enough not to sit over the map for a whole editing session.
 EDIT_HINT_DURATION_SECONDS = 8
+
+# A warning that lists every sensor on a long laydown runs off the end
+# of the message bar; past this many it says "and N more".
+MAX_SENSORS_NAMED_IN_WARNING = 4
 
 
 class SensorCoverageManager:
@@ -57,6 +62,11 @@ class SensorCoverageManager:
         # or when a layer is added) cannot wire the same layer twice and
         # regenerate it once per duplicate connection.
         self._wired_layer_ids = set()
+
+        # What the DEM-edge warning last said for each level, so it
+        # speaks when that changes and not on every save. See
+        # _warn_if_cut_off_by_dem_edge().
+        self._last_edge_warning = {}
 
 
     def wire(self, points_layer, level):
@@ -289,4 +299,93 @@ class SensorCoverageManager:
             # longer covered by anything.
             self._remove_named(coverage_layer_name(level))
 
+            # Nothing drawn, so nothing cut: the next laydown to reach
+            # past the edge is news again.
+            self._last_edge_warning.pop(level.key, None)
+
+        else:
+            self._warn_if_cut_off_by_dem_edge(
+                dem_layer,
+                points_layer,
+                level
+            )
+
         return coverage
+
+
+    def _warn_if_cut_off_by_dem_edge(self, dem_layer, points_layer, level):
+
+        """
+        One message naming the sensors whose coverage was cut short by
+        the edge of the DEM, after a regeneration that drew something.
+
+        One message for the whole layer rather than one per sensor: a
+        laydown along the edge of a tile can easily have a dozen of
+        them, and a dozen warnings is a message bar nobody reads.
+
+        And said ONCE PER CHANGE, not once per regeneration. Until
+        2026-11-13 this condition was deliberately not warned about
+        at all, and the user guide said why: coverage regenerates on
+        every save, so "a message on every regeneration would quickly
+        become noise". That objection is right and is kept. What it
+        cost was that the cut was only discoverable by someone who
+        already knew a straight edge meant something - so the warning
+        now appears when which sensors are cut, or on which sides,
+        differs from the last time it was said, and otherwise stays
+        quiet. Nudging a sensor that was already cut on the same side
+        says nothing new and so says nothing.
+        """
+
+        cut_off = sensors_cut_off_by_dem_edge(
+            dem_layer,
+            points_layer,
+            level
+        )
+
+        said = tuple(sorted(
+            (name, tuple(side for side, _metres in shortfall))
+            for name, shortfall in cut_off
+        ))
+
+        if said == self._last_edge_warning.get(level.key, ()):
+            return
+
+        self._last_edge_warning[level.key] = said
+
+        if not cut_off:
+            return
+
+        named = [name for name, _shortfall in cut_off if name]
+        unnamed = len(cut_off) - len(named)
+
+        listed = named[:MAX_SENSORS_NAMED_IN_WARNING]
+        others = len(named) - len(listed) + unnamed
+
+        if listed and others:
+            who = f"{', '.join(listed)} and {others} more"
+
+        elif listed:
+            who = ", ".join(listed)
+
+        else:
+            who = None
+
+        count = len(cut_off)
+
+        subject = (
+            f"{count} sensor{'s' if count != 1 else ''} on "
+            f'"{points_layer.name()}" '
+            f"reach{'es' if count == 1 else ''} past the edge of the DEM"
+        )
+
+        if who:
+            subject += f" ({who})"
+
+        self.iface.messageBar().pushWarning(
+            "Military Cartography Tools",
+            f"{subject}. Nothing beyond the DEM is analysed, so that "
+            "coverage stops at the edge of the data, not at the edge "
+            "of what the sensor can see. If you hold the neighbouring "
+            "DEM tiles, join them with Terrain Analysis > DEM Mosaic "
+            "and choose the mosaic in Sensor Coverage."
+        )

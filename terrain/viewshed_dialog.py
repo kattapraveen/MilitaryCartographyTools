@@ -30,6 +30,8 @@ from ..core import MGRSConverter
 from ..core._layer_utils import add_layer_at_default_position, replace_named_layer
 from .line_of_sight import DEFAULT_OBSERVER_HEIGHT_M, DEFAULT_TARGET_HEIGHT_M
 from .viewshed import (
+    dem_edge_shortfall,
+    describe_dem_edge_shortfall,
     generate_viewshed,
     default_insert_position,
     DEFAULT_COLOR,
@@ -367,4 +369,44 @@ def generate_from_dialog_values(iface, values):
 
         return None
 
+    warn_if_cut_off_by_dem_edge(iface, values)
+
     return layer
+
+
+def warn_if_cut_off_by_dem_edge(iface, values):
+
+    """
+    Say so when the viewshed just drawn was cut short by the edge of
+    the DEM, with how far and on which sides.
+
+    The cut itself is right - see viewshed.dem_edge_shortfall() - but
+    until 2026-11-04 it was silent, and a viewshed that stops in a
+    straight line reads as finished. The message names the two things
+    worth knowing: that the straight edge is the end of the data, not
+    of the view, and that neighbouring tiles joined with the DEM
+    Mosaic tool remove it.
+
+    Returns the shortfall, empty when nothing was cut.
+    """
+
+    shortfall = dem_edge_shortfall(
+        values["dem_layer"],
+        values["observer_lonlat"],
+        values["max_distance"]
+    )
+
+    if shortfall:
+
+        iface.messageBar().pushWarning(
+            "Military Cartography Tools",
+            f"The {values['max_distance'] / 1000.0:g} km range runs past "
+            "the edge of the DEM "
+            f"{describe_dem_edge_shortfall(shortfall)}. Nothing beyond "
+            "the DEM is analysed, so the viewshed stops there - that "
+            "is the edge of the data, not the edge of what can be "
+            "seen. If you hold the neighbouring DEM tiles, join them "
+            "with Terrain Analysis > DEM Mosaic and run against that."
+        )
+
+    return shortfall

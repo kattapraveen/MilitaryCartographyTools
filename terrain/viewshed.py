@@ -163,6 +163,127 @@ def _analysis_extent(dem_layer, observer_lonlat, max_distance):
     )
 
 
+# How far the range has to overrun the DEM before it is worth saying
+# so, as a fraction of the range itself. A 30 km sensor that falls
+# 40 m short of its full circle has lost nothing anyone could see on
+# the map, and warning about it would teach people to ignore the
+# warning.
+EDGE_SHORTFALL_TOLERANCE_FRACTION = 0.01
+
+_SIDES = ("north", "east", "south", "west")
+
+
+def dem_edge_shortfall(dem_layer, observer_lonlat, max_distance):
+
+    """
+    Where an analysis of radius max_distance around observer_lonlat
+    runs past the edge of dem_layer: a list of (side, metres), sides
+    in the order north, east, south, west, and empty when the whole
+    range sits inside the DEM.
+
+    This exists because of what _analysis_extent() does, and has to
+    do. It cuts the analysis back to the DEM's own extent, so that
+    coverage is never invented over ground there is no data for - but
+    the cut is SILENT. The result is a viewshed that stops in a
+    straight line along the DEM's edge and looks finished, when what
+    it shows there is the edge of the data and not the edge of what
+    can be seen. Raised by the maintainer 2026-11-04, with the case
+    that makes it matter: a neighbouring DEM tile, loaded in the same
+    project, that the analysis never looks at, because every terrain
+    tool reads exactly one raster layer.
+
+    So this does not change the analysis at all. It measures the cut
+    so the caller can say it happened - see
+    describe_dem_edge_shortfall() - and point at the DEM Mosaic tool,
+    which is the actual fix when the neighbouring tiles exist.
+
+    Measured against the range itself, not against
+    _observer_extent()'s padded clip box: that 10% margin is working
+    room for the warp, and a range that fits while only its margin
+    overhangs has lost nothing.
+
+    The DEM's edge is taken from its bounding box in WGS84. For a DEM
+    held in a projected CRS that box is slightly larger than the real
+    footprint at the corners, so a shortfall there can be under-read
+    by a little; it is never invented.
+
+    Empty too when observer_lonlat is outside the DEM altogether -
+    that is a different condition with its own message, and every
+    caller already handles it.
+    """
+
+    dem_extent = QgsCoordinateTransform(
+        dem_layer.crs(),
+        WGS84,
+        QgsProject.instance()
+    ).transformBoundingBox(
+        dem_layer.extent()
+    )
+
+    if not dem_extent.contains(observer_lonlat):
+        return []
+
+    cos_latitude = max(
+        math.cos(math.radians(observer_lonlat.y())),
+        MIN_COS_LATITUDE
+    )
+
+    metres_per_degree_longitude = (
+        METERS_PER_DEGREE_LATITUDE * cos_latitude
+    )
+
+    # How much ground the DEM actually holds in each direction from
+    # the observer.
+    available = {
+        "north": (
+            (dem_extent.yMaximum() - observer_lonlat.y())
+            * METERS_PER_DEGREE_LATITUDE
+        ),
+        "east": (
+            (dem_extent.xMaximum() - observer_lonlat.x())
+            * metres_per_degree_longitude
+        ),
+        "south": (
+            (observer_lonlat.y() - dem_extent.yMinimum())
+            * METERS_PER_DEGREE_LATITUDE
+        ),
+        "west": (
+            (observer_lonlat.x() - dem_extent.xMinimum())
+            * metres_per_degree_longitude
+        ),
+    }
+
+    tolerance = max_distance * EDGE_SHORTFALL_TOLERANCE_FRACTION
+
+    return [
+        (side, max_distance - available[side])
+        for side in _SIDES
+        if max_distance - available[side] > tolerance
+    ]
+
+
+def describe_dem_edge_shortfall(shortfall):
+
+    """
+    dem_edge_shortfall()'s result as words - "to the north by 12.4 km
+    and to the east by 3.1 km" - or an empty string for an empty
+    list.
+    """
+
+    pieces = [
+        f"to the {side} by {metres / 1000.0:.1f} km"
+        for side, metres in shortfall
+    ]
+
+    if not pieces:
+        return ""
+
+    if len(pieces) == 1:
+        return pieces[0]
+
+    return ", ".join(pieces[:-1]) + " and " + pieces[-1]
+
+
 def _clamp_to_sea_level(clipped_dem):
 
     """

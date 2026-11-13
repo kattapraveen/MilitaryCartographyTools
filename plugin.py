@@ -212,6 +212,7 @@ class MilitaryCartographyTools:
         self.bearing_range_action = None
         self.processing_provider = None
         self.range_rings_action = None
+        self.dem_mosaic_action = None
         self.contours_action = None
         self.tanaka_contours_action = None
         self.hypsometric_tint_action = None
@@ -434,6 +435,7 @@ class MilitaryCartographyTools:
         self._setup_bearing_range_action()
         self._setup_new_layout_action()
         self._setup_range_rings_action()
+        self._setup_dem_mosaic_action()
         self._setup_contours_action()
         self._setup_tanaka_contours_action()
         self._setup_hypsometric_tint_action()
@@ -855,6 +857,25 @@ class MilitaryCartographyTools:
                 "type merge where they overlap"
             ),
             callback=self.create_range_rings,
+            standalone=False
+        )
+
+
+    def _setup_dem_mosaic_action(self):
+
+        # Joins DEM tiles into one layer, so the terrain tools below
+        # can work across the boundaries between them. First in the
+        # group because it is the step before the others, when it is
+        # needed at all. See terrain/dem_mosaic.py.
+        self.dem_mosaic_action = self._build_action(
+            "dem_mosaic.svg",
+            "DEM Mosaic",
+            tooltip=(
+                "Join neighbouring DEM tiles into one layer, so "
+                "the terrain tools can work across the boundaries "
+                "between them"
+            ),
+            callback=self.create_dem_mosaic,
             standalone=False
         )
 
@@ -1906,11 +1927,12 @@ class MilitaryCartographyTools:
                 "group_terrain_analysis.svg",
                 "Terrain Analysis",
                 (
-                    "DEM-derived terrain analysis: Contours, Tanaka "
-                    "Contours, Hypsometric Tint, Hillshade Combinations, "
-                    "Line of Sight, Viewshed, Sensor Coverage"
+                    "DEM-derived terrain analysis: DEM Mosaic, Contours, "
+                    "Tanaka Contours, Hypsometric Tint, Hillshade "
+                    "Combinations, Line of Sight, Viewshed, Sensor Coverage"
                 ),
                 [
+                    self.dem_mosaic_action,
                     self.contours_action,
                     self.tanaka_contours_action,
                     self.hypsometric_tint_action,
@@ -2271,6 +2293,7 @@ class MilitaryCartographyTools:
         self.bearing_range_action = None
         self.bearing_range_tool = None
         self.range_rings_action = None
+        self.dem_mosaic_action = None
         self.contours_action = None
         self.tanaka_contours_action = None
         self.hypsometric_tint_action = None
@@ -2501,6 +2524,19 @@ class MilitaryCartographyTools:
 
         processing.execAlgorithmDialog(
             f"{PROVIDER_ID}:rangerings",
+            {}
+        )
+
+
+    def create_dem_mosaic(self):
+        """
+        Open the DEM Mosaic algorithm's own Processing dialog.
+        """
+
+        import processing
+
+        processing.execAlgorithmDialog(
+            f"{PROVIDER_ID}:demmosaic",
             {}
         )
 

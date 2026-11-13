@@ -402,3 +402,99 @@ class TestViewshedDialog(QgisTestCase):
         self.assertEqual(lines[1], expected_mgrs)
 
         self.assertNotEqual(dialog.observer_label.text(), "-")
+
+
+class TestCutOffByTheDemEdge(QgisTestCase):
+
+    """
+    A viewshed cut short by the edge of its DEM must say so. The cut
+    is deliberate; until 2026-11-04 it was also silent, and a result
+    that stops in a straight line along a tile boundary looks
+    finished.
+    """
+
+    def setUp(self):
+
+        super().setUp()
+
+        QgsProject.instance().setCrs(
+            QgsCoordinateReferenceSystem("EPSG:4326")
+        )
+
+        # ~2.2 km a side, so a 500 m range from the middle fits and a
+        # 1 km range from near the east edge does not.
+        self._dem_path = build_synthetic_ridge_dem(
+            width=200,
+            height=200,
+            ridge_height=0.0
+        )
+
+        self.dem_layer = QgsRasterLayer(self._dem_path, "test_dem")
+
+        canvas = make_canvas()
+
+        canvas.setExtent(self.dem_layer.extent())
+
+        self.iface = FakeIface(canvas=canvas)
+
+
+    def tearDown(self):
+
+        try:
+            os.remove(self._dem_path)
+        except OSError:
+            pass
+
+
+    def _values(self, x_fraction, max_distance):
+
+        extent = self.dem_layer.extent()
+
+        return {
+            "dem_layer": self.dem_layer,
+            "observer_lonlat": QgsPointXY(
+                extent.xMinimum() + extent.width() * x_fraction,
+                extent.center().y()
+            ),
+            "observer_height": 2.0,
+            "target_height": 2.0,
+            "max_distance": max_distance,
+            "opacity": 0.65,
+            "color": DEFAULT_COLOR,
+            "outline_only": False,
+            "add_as_new_layer": False,
+        }
+
+
+    def test_a_viewshed_inside_the_dem_says_nothing(self):
+
+        layer = generate_from_dialog_values(
+            self.iface,
+            self._values(0.5, 500.0)
+        )
+
+        self.assertIsNotNone(layer)
+        self.assertEqual(self.iface.messageBar().calls, [])
+
+
+    def test_a_viewshed_cut_by_the_edge_says_where_and_how_far(self):
+
+        layer = generate_from_dialog_values(
+            self.iface,
+            self._values(0.95, 1000.0)
+        )
+
+        # The viewshed is still drawn - the warning is about it, not
+        # instead of it.
+        self.assertIsNotNone(layer)
+
+        self.assertEqual(len(self.iface.messageBar().calls), 1)
+
+        _title, message = self.iface.messageBar().calls[0]
+
+        self.assertIn("1 km range", message)
+        self.assertIn("to the east by 0.9 km", message)
+        # What the straight edge means, and the way out.
+        self.assertIn("edge of the data", message)
+        self.assertIn("DEM Mosaic", message)
+

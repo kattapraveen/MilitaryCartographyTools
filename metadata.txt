@@ -20,6 +20,16 @@ changelog=1.6.0
       for marking an aircraft's radius of action. Several radii at
       once, each named, and a Run as Batch button for several sets of
       points.
+    - New DEM Mosaic tool: joins neighbouring DEM tiles into one
+      layer, so the terrain tools can work across the boundaries
+      between them. Nothing is copied - the mosaic is an index to
+      the tiles - and it refuses tiles in mixed coordinate systems
+      rather than quietly leaving them out.
+    - Viewshed and Sensor Coverage now say when a result was cut
+      short by the edge of the DEM, on which side and by how far.
+      Nothing beyond the DEM was ever analysed; until now nothing
+      said so either, and a result that stops in a straight line
+      looks finished.
     - A new terrain layer is placed in one fixed order against the
       terrain layers already in the project - line work over shaded
       relief over the tint - so the result no longer depends on
