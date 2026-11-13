@@ -26,9 +26,9 @@ from qgis.core import (
 
 from qgis.PyQt.QtGui import QPainter
 
+from ._layer_order import BOTTOM, insert_in_stack
 from ._dem_utils import clip_and_reproject_dem
 from ._progress import cancelled
-from .hypsometric_tint import OUTPUT_LAYER_NAME as HYPSOMETRIC_TINT_LAYER_NAME
 
 
 OUTPUT_LAYER_NAME = "Combined Hillshade"
@@ -209,47 +209,25 @@ def _apply_raster_style(raster_layer, opacity):
 def default_insert_position(project, raster_layer):
 
     """
-    Combined Hillshade's own default placement for a brand new layer -
-    directly above (in front of) an existing "Hypsometric Tint" layer,
-    if one exists, so the Overlay blend set in _apply_raster_style()
-    actually combines with it - otherwise fall back to the same
-    bottom-of-tree default generate_hypsometric_tint() itself uses, so
-    this layer still never covers vector layers like Tanaka Contours
-    or the grids. Only used when there's no previous layer's position
-    to inherit (see core/_layer_utils.py's replace_named_layer()) -
-    deliberately doesn't retroactively reposition this layer above a
-    Hypsometric Tint layer added *after* it already exists, consistent
-    with never overriding a position the user may have organised
-    manually.
+    In the terrain stack - directly above Hypsometric Tint, below the
+    contour layers - wherever those already are. Sitting in front of
+    the tint is what the Overlay blend set in _apply_raster_style()
+    needs in order to combine with it, and it used to be special-cased
+    here; since 2026-11-04 it falls out of the stack's own order,
+    because Combined Hillshade ranks immediately above Hypsometric
+    Tint. See terrain/_layer_order.py.
+
+    With no terrain layer to place against, the bottom of the tree as
+    before, so this layer still never covers vector layers like Tanaka
+    Contours or the grids. Only used when there's no previous layer's
+    position to inherit (see core/_layer_utils.py's
+    replace_named_layer()) - so it still doesn't retroactively
+    reposition itself above a Hypsometric Tint added AFTER it already
+    exists, consistent with never overriding a position the user may
+    have organised manually.
     """
 
-    root = project.layerTreeRoot()
-
-    tint_layers = project.mapLayersByName(
-        HYPSOMETRIC_TINT_LAYER_NAME
-    )
-
-    if tint_layers:
-
-        tint_node = root.findLayer(
-            tint_layers[0].id()
-        )
-
-        parent = tint_node.parent()
-
-        index = parent.children().index(tint_node)
-
-        parent.insertLayer(
-            index,
-            raster_layer
-        )
-
-    else:
-
-        root.insertLayer(
-            len(root.children()),
-            raster_layer
-        )
+    insert_in_stack(project, raster_layer, fallback=BOTTOM)
 
 
 def generate_hillshade_combination(

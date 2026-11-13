@@ -27,6 +27,7 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
 )
 
+from ._layer_order import insert_in_stack, TOP
 from ..core._layer_utils import add_layer_at_default_position
 from .sensor_coverage import (
     apply_points_style,
@@ -279,13 +280,12 @@ def apply_dialog_values(iface, manager, dem_layer, selected_level_keys):
 def _default_points_insert_position(project, layer):
 
     """
-    Top of the tree - the sensor points sit above their own coverage
-    polygon (inserted at the top in its turn, but only once coverage
-    exists), so the markers stay clickable rather than being buried
-    under the shape they generate.
+    The very top of the terrain stack - the sensor points sit above
+    their own coverage polygon, so the markers stay clickable rather
+    than being buried under the shape they generate. They rank above
+    Sensor Coverage for that reason, and the stack now keeps them
+    there wherever the coverage has been moved to, rather than only
+    at the top of the tree. See terrain/_layer_order.py.
     """
 
-    project.layerTreeRoot().insertLayer(
-        0,
-        layer
-    )
+    insert_in_stack(project, layer, fallback=TOP)

@@ -29,6 +29,7 @@ from qgis.core import (
 )
 
 from .line_of_sight import REFRACTION_COEFFICIENT, VISIBLE_COLOR
+from ._layer_order import insert_in_stack, TOP
 from ._dem_utils import clip_and_reproject_dem
 from ..core.coordinate_utils import WGS84
 
@@ -605,19 +606,18 @@ def _apply_polygon_style(
 def default_insert_position(project, layer):
 
     """
-    Viewshed's own default placement for a brand new layer - top of
-    the tree, since like Line of Sight this is an analysis-result
-    overlay meant to sit above whatever base terrain rendering
-    (Hypsometric Tint, Combined Hillshade) is underneath, not a
-    full-coverage base layer itself. Only used when there's no
-    previous layer's position to inherit (see core/_layer_utils.py's
-    replace_named_layer()).
+    Top of the terrain stack with the other analysis results, since
+    like Line of Sight this is an analysis-result overlay meant to sit
+    above whatever base terrain rendering (Hypsometric Tint, Combined
+    Hillshade) is underneath, not a full-coverage base layer itself -
+    and now it sits above them wherever they are, rather than merely
+    at the top of the tree. With no terrain layer to place against,
+    the top of the tree as before. Only used when there's no previous
+    layer's position to inherit (see core/_layer_utils.py's
+    replace_named_layer()). See terrain/_layer_order.py.
     """
 
-    project.layerTreeRoot().insertLayer(
-        0,
-        layer
-    )
+    insert_in_stack(project, layer, fallback=TOP)
 
 
 def visible_area_for_observer(

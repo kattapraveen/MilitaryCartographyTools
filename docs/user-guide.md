@@ -318,6 +318,18 @@ copies — switch **Replace any existing … layer** off to keep the old one
 — and a layer you have dragged somewhere in the Layers panel comes back
 where you left it, not at the top.
 
+**A new terrain layer finds its own place in the stack.** It is put
+where it belongs relative to the terrain layers already in the project,
+which from top to bottom is: Line of Sight, Viewshed and Sensor
+Coverage, then Tanaka Contours, then Contours, then Combined Hillshade,
+then Hypsometric Tint. That is the ordinary order for a topographic
+sheet — line work over shaded relief over the tint — and it means the
+result no longer depends on which tool you happened to run first.
+Generate the tint and then the contours, or the other way round, and
+the panel ends up the same either way. Only the terrain layers are
+placed like this; your grids and symbology are left exactly where they
+are, and so is any terrain layer you have moved yourself.
+
 ---
 
 ## Contours

@@ -40,6 +40,7 @@ from qgis.core import (
 
 from qgis.PyQt.QtGui import QColor, QFont
 
+from ._layer_order import BOTTOM, insert_in_stack
 from ._dem_utils import clip_and_reproject_dem
 from ._progress import cancelled
 
@@ -347,17 +348,18 @@ def _build_labeling(layer, colour, interval, index_every):
 def default_insert_position(project, layer):
 
     """
-    Bottom of the tree, like Hypsometric Tint's own - contours are a
-    base on which other things are drawn, so a brand new layer should
-    not cover the symbology already in the project.
+    In the terrain stack - above Combined Hillshade and Hypsometric
+    Tint, below Tanaka Contours - wherever those already are. With no
+    terrain layer to place against, the bottom of the tree, as before:
+    contours are a base on which other things are drawn, so a brand
+    new layer should not cover the symbology already in the project.
+
+    Until 2026-11-04 this was the bottom unconditionally, which put a
+    new Contours layer UNDER an existing Hypsometric Tint and drew
+    nothing. See terrain/_layer_order.py.
     """
 
-    root = project.layerTreeRoot()
-
-    root.insertLayer(
-        len(root.children()),
-        layer
-    )
+    insert_in_stack(project, layer, fallback=BOTTOM)
 
 
 def _back_to_source_crs(layer, target_crs, feedback=None, context=None):

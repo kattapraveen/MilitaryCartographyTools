@@ -22,6 +22,7 @@ from qgis.core import (
 
 from qgis.PyQt.QtGui import QColor
 
+from ._layer_order import BOTTOM, insert_in_stack
 from ._dem_utils import band_min_max, clip_and_reproject_dem
 from ._progress import cancelled
 from ._hypsometric_ramp import LAND_RAMP, SEA_RAMP
@@ -249,20 +250,16 @@ def _apply_raster_style(raster_layer, opacity, discrete=False):
 def default_insert_position(project, layer):
 
     """
-    Hypsometric Tint's own default placement for a brand new layer -
-    bottom of the tree, not the default top-of-stack position an
-    unqualified addMapLayer() would use, so it never covers Tanaka
-    Contours or other vector layers already in the project. Only used
-    when there's no previous layer's position to inherit (see
-    core/_layer_utils.py's replace_named_layer()).
+    The foot of the terrain stack - below every other terrain layer,
+    wherever those already are. With none of them in the project, the
+    bottom of the tree, not the top-of-stack position an unqualified
+    addMapLayer() would use, so it never covers Tanaka Contours or
+    other vector layers already there. Only used when there's no
+    previous layer's position to inherit (see core/_layer_utils.py's
+    replace_named_layer()). See terrain/_layer_order.py.
     """
 
-    root = project.layerTreeRoot()
-
-    root.insertLayer(
-        len(root.children()),
-        layer
-    )
+    insert_in_stack(project, layer, fallback=BOTTOM)
 
 
 def generate_hypsometric_tint(

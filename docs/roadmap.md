@@ -15107,8 +15107,19 @@ puts the layer at the BOTTOM of the tree while
 `terrain/tanaka_contours.py` - the other line layer - puts it at the
 top, so a new Contours layer lands under the Hypsometric Tint raster.
 Confirmed live. Ruled out by the maintainer, who had already tested
-with the tint removed and with the layer dragged to the top. **Still
-unfixed, still a real inconsistency.**
+with the tint removed and with the layer dragged to the top.
+
+**Corrected 2026-11-04, later the same day.** Calling that difference
+an inconsistency was wrong. It was deliberate and documented in both
+docstrings: full-coverage base layers sink so they cannot bury the
+grids and the symbology, analysis overlays rise. Contours is
+positioned as a base, Tanaka as an overlay, and that distinction is
+the design rather than an oversight.
+
+What was real, and is not what this paragraph described, is that
+Contours and Hypsometric Tint BOTH sank, so whichever was generated
+second went under the first. See the stacking entry below, which
+fixes that and leaves the roles alone.
 
 **The UTM zone being invalid.** The DEM spans 72.95E to 81.02E and
 was warped entirely into zone 43N, whose range is 72E to 78E, giving
@@ -15386,3 +15397,119 @@ inherently post-hoc: it counts the features the contouring produced,
 which cannot be known in advance. Nothing to move there. No other
 terrain tool has a size guard at all, and whether any of them needs
 one has not been asked.
+
+
+## One fixed stack for the terrain layers (2026-11-04)
+
+Raised live while the Tanaka guard above was being written: *"even
+hypsometric tint layer is inserted in the bottom or somewhere in
+between and not as a top layer. so you can check what should the
+sequence of layers be."*
+
+### What was already right
+
+Nothing was broken about the tint sinking. Every terrain tool placed
+its output by role, and said so in its own docstring:
+
+    bottom    Hypsometric Tint, Contours, Combined Hillshade
+    top       Tanaka Contours, Line of Sight, Viewshed, Sensor Coverage
+
+Full-coverage rasters sink so they cannot bury the grids and the
+symbology; analysis results rise. Combined Hillshade had one further
+rule of its own - directly above an existing Hypsometric Tint, since
+its Overlay blend only combines with what is behind it.
+
+An earlier paragraph in this file called the Contours/Tanaka
+difference "a real inconsistency". That was wrong, and has been
+corrected in place. It is a deliberate role distinction.
+
+### What was actually wrong
+
+**Role placement cannot order the terrain layers against each
+other**, because "bottom" means a different place depending on what
+is already there. Contours and Hypsometric Tint both went to the
+bottom, so whichever was generated second landed underneath the
+first:
+
+    tint, then contours   ->  contours UNDER an opaque raster
+    contours, then tint   ->  correct
+
+Nothing drawn, no error, nothing to see - the same symptom class as
+the dead-transform entry above it, from an entirely different cause.
+The maintainer's own test order on 2026-11-04 happened to be the
+second one, which is why it had not shown itself.
+
+### The fix
+
+`terrain/_layer_order.py`, one fixed stack:
+
+    Sensor Points           markers, so they stay clickable
+    Line of Sight
+    Viewshed
+    Sensor Coverage         analysis results
+    Tanaka Contours
+    Contours                line work
+    Combined Hillshade
+    Hypsometric Tint        full-coverage rasters
+
+which is the ordinary cartographic order, line work over shaded
+relief over tint, and no longer depends on the order the layers were
+generated in.
+
+The rule, walking the tree from the top: go directly above the first
+terrain layer that does not outrank this one; failing that, directly
+below the last of them. With no terrain layer in the project there is
+no neighbour to place against and each tool falls back to the top or
+the bottom exactly as before, so a project with one terrain layer
+behaves as it always did.
+
+Combined Hillshade's special case was **deleted, not reimplemented**.
+It ranks immediately above Hypsometric Tint, so landing in front of
+the tint now falls out of the stack's own order, and
+`hillshade_combination.py` no longer imports the tint's layer name at
+all.
+
+The stack touches nothing but the terrain layers. Grids and symbology
+have their own placement and are not looked at.
+
+### Walking the tree, not comparing ranks
+
+Two things depend on this and are easy to get wrong.
+
+**Equal ranks count as "does not outrank"**, so a new layer goes on
+top of its peers rather than under them. The three analysis layers
+share a rank; generate a Viewshed over an existing Line of Sight and
+the Viewshed is the one you see, which is what all three did before
+this existed. The first draft compared rank distances instead and put
+the newest peer at the bottom of its own group - a freshly generated
+layer hiding under an older one, the same surprise the module was
+written to remove. `test_analysis_layers_do_not_place_each_other`
+caught it on the first run of both suites.
+
+**Placing beside a real node** rather than at a computed index means
+a layer follows its neighbour wherever the user has dragged it,
+including into a group. That is what let the hillshade special case
+be deleted rather than copied.
+
+### Count
+
+    before   2108 tests
+    after    2127 tests
+
+Nineteen in a new `tests/test_layer_order.py`: the ranks themselves,
+including that "Tanaka Contours" ends with "Contours" and must not be
+matched by it; the reported defect in both generation orders; the
+property that the generation order no longer decides the result, by
+building the same five layers forwards and backwards and comparing
+the panels; both fallbacks; that a non-terrain layer is never placed
+against; the hillshade landing above a tint with the special case
+gone; peers not placing each other; sensor points staying above their
+coverage; and a layer following its neighbour into a group.
+
+Both suites pass on QGIS 4.2.2 and 3.44.12, 2127 tests each.
+
+### Still open
+
+The three analysis layers share a rank deliberately. If Line of Sight
+over Viewshed ever needs a fixed answer rather than "newest wins",
+give them distinct ranks - the mechanism is already there.

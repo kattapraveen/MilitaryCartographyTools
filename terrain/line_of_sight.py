@@ -26,6 +26,7 @@ from qgis.core import (
 
 from qgis.PyQt.QtCore import QMetaType
 
+from ._layer_order import insert_in_stack, TOP
 from ._dem_utils import clip_and_reproject_dem as _clip_and_reproject
 from ..core.coordinate_utils import WGS84
 
@@ -364,17 +365,18 @@ def _bounding_extent(observer_lonlat, target_lonlat):
 def default_insert_position(project, layer):
 
     """
-    Line of Sight's own default placement for a brand new layer - top
-    of the tree, since it's a vector overlay meant to sit above the
-    coarser grid/raster layers. Only used when there's no previous
-    layer's position to inherit (see core/_layer_utils.py's
-    replace_named_layer()).
+    Top of the terrain stack with the other analysis results, above
+    every contour and raster layer, wherever those already are. The
+    three analysis layers share a rank and so never place each other -
+    the newest simply goes on top, which is what they all did before
+    the stack existed. With no terrain layer to place against, the top
+    of the tree as before, since it's a vector overlay meant to sit
+    above the coarser grid/raster layers. Only used when there's no
+    previous layer's position to inherit (see core/_layer_utils.py's
+    replace_named_layer()). See terrain/_layer_order.py.
     """
 
-    project.layerTreeRoot().insertLayer(
-        0,
-        layer
-    )
+    insert_in_stack(project, layer, fallback=TOP)
 
 
 def generate_line_of_sight(

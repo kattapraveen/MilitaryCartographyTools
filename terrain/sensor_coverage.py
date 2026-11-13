@@ -103,6 +103,7 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QMetaType
 from qgis.PyQt.QtGui import QColor
 
+from ._layer_order import insert_in_stack, TOP
 from ..core.coordinate_utils import WGS84
 from ..core.text_format import build_text_format
 from .viewshed import visible_area_at_altitude
@@ -1233,13 +1234,11 @@ def generate_sensor_coverage(
 def default_insert_position(project, layer):
 
     """
-    Top of the layer tree - the same placement Viewshed's own output
-    uses, and for the same reason: this is an analysis overlay meant to
-    sit above whatever terrain rendering is underneath, not a base
-    layer.
+    Top of the terrain stack - the same placement Viewshed's own
+    output uses, and for the same reason: this is an analysis overlay
+    meant to sit above whatever terrain rendering is underneath, not a
+    base layer. With no terrain layer to place against, the top of the
+    tree as before. See terrain/_layer_order.py.
     """
 
-    project.layerTreeRoot().insertLayer(
-        0,
-        layer
-    )
+    insert_in_stack(project, layer, fallback=TOP)

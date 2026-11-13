@@ -30,6 +30,7 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QMetaType
 from qgis.PyQt.QtGui import QPainter
 
+from ._layer_order import insert_in_stack, TOP
 from ._dem_utils import (
     band_min_max as _band_min_max,
     clip_and_reproject_dem as _clip_and_reproject,
@@ -891,17 +892,16 @@ def _apply_style(layer, min_width_mm, max_width_mm, style_mode=DEFAULT_STYLE_MOD
 def default_insert_position(project, layer):
 
     """
-    Tanaka Contours' own default placement for a brand new layer -
-    top of the tree, since it's a vector overlay meant to sit above
-    the coarser grid/raster layers. Only used when there's no
-    previous layer's position to inherit (see
-    core/_layer_utils.py's replace_named_layer()).
+    In the terrain stack - above Contours and the two rasters, below
+    the analysis results - wherever those already are. With no
+    terrain layer to place against, the top of the tree as before,
+    since it's a vector overlay meant to sit above the coarser
+    grid/raster layers. Only used when there's no previous layer's
+    position to inherit (see core/_layer_utils.py's
+    replace_named_layer()). See terrain/_layer_order.py.
     """
 
-    project.layerTreeRoot().insertLayer(
-        0,
-        layer
-    )
+    insert_in_stack(project, layer, fallback=TOP)
 
 
 def generate_tanaka_contours(

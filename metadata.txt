@@ -20,6 +20,11 @@ changelog=1.6.0
       for marking an aircraft's radius of action. Several radii at
       once, each named, and a Run as Batch button for several sets of
       points.
+    - A new terrain layer is placed in one fixed order against the
+      terrain layers already in the project - line work over shaded
+      relief over the tint - so the result no longer depends on
+      which tool was run first. Contours generated after a
+      Hypsometric Tint used to land underneath it and draw nothing.
     - Contours, Tanaka Contours, Hypsometric Tint and Combined
       Hillshade are now QGIS Processing algorithms rather than
       dialogs of their own. They keep their place on the toolbar and
