@@ -16,8 +16,11 @@ Military Cartography Tools
 import os
 import tempfile
 
+from unittest.mock import patch
+
 from qgis.core import (
     QgsApplication,
+    QgsProcessingFeedback,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsPointXY,
@@ -36,11 +39,14 @@ from MilitaryCartographyTools.algorithms import (
     PROVIDER_ID,
 )
 from MilitaryCartographyTools.algorithms.dem_mosaic import VrtDestination
+from MilitaryCartographyTools.terrain import dem_mosaic
 from MilitaryCartographyTools.terrain.dem_mosaic import (
+    build_dem_mosaic,
     check_tiles,
     distinct_tiles,
     OUTPUT_LAYER_NAME,
     resolutions_differ,
+    tiles_left_out,
     uncovered_fraction,
 )
 from MilitaryCartographyTools.terrain.viewshed import (
@@ -132,7 +138,7 @@ class _TilesTestCase(QgisTestCase):
         path = tempfile.mktemp(suffix=".tif")
 
         warped = gdal.Warp(path, source_path, dstSRS="EPSG:32737")
-        warped = None  # closes it
+        del warped  # closes it
 
         self._paths.append(path)
 
@@ -142,6 +148,75 @@ class _TilesTestCase(QgisTestCase):
     def in_utm(self, layer, name):
 
         return QgsRasterLayer(self.utm_path(layer.source()), name)
+
+
+    def in_geopackage(self, layer, name, table="tile", gpkg=None):
+
+        """
+        The same heights as `layer`, stored as a raster table inside
+        a GeoPackage - a new one, or `gpkg` to add a second table to
+        one that exists. Addressed the way QGIS addresses it:
+        GPKG:<file>:<table>.
+        """
+
+        from osgeo import gdal
+
+        options = [f"RASTER_TABLE={table}"]
+
+        if gpkg is None:
+            gpkg = tempfile.mktemp(suffix=".gpkg")
+            self._paths.append(gpkg)
+
+        else:
+            options.append("APPEND_SUBDATASET=YES")
+
+        written = gdal.Translate(
+            gpkg, layer.source(), format="GPKG", creationOptions=options
+        )
+        del written  # closes it
+
+        return QgsRasterLayer(f"GPKG:{gpkg}:{table}", name, "gdal"), gpkg
+
+
+    def in_zip(self, paths):
+
+        """
+        The given tiles stored side by side in one zip, as the
+        /vsizip/ sources QGIS opens them by.
+        """
+
+        import zipfile
+
+        archive = tempfile.mktemp(suffix=".zip")
+        self._paths.append(archive)
+
+        members = []
+
+        with zipfile.ZipFile(archive, "w") as zipped:
+
+            for index, path in enumerate(paths):
+
+                member = f"tile{index}.tif"
+                zipped.write(path, member)
+                members.append(f"/vsizip/{archive}/{member}")
+
+        return members
+
+
+    def as_int16(self, layer, name):
+
+        from osgeo import gdal
+
+        path = tempfile.mktemp(suffix=".tif")
+
+        written = gdal.Translate(
+            path, layer.source(), outputType=gdal.GDT_Int16
+        )
+        del written  # closes it
+
+        self._paths.append(path)
+
+        return QgsRasterLayer(path, name)
 
 
     def run_mosaic(self, tiles, output=QgsProcessing.TEMPORARY_OUTPUT):
@@ -241,6 +316,377 @@ class TestCheckTiles(_TilesTestCase):
             check_tiles([self.tile(0, 0), broken])
 
         self.assertIn("'missing'", str(raised.exception))
+
+
+class TestTilesGdalWouldSilentlySkip(_TilesTestCase):
+
+    """
+    gdalbuildvrt skips a tile it will not join, prints a warning, and
+    exits successfully; QGIS then reports "Process completed
+    successfully". Found 2026-11-13 against a real pair cut from the
+    Tanzania DEM - one GeoTIFF, one stored in a GeoPackage - where
+    this tool, as first written, handed back a valid mosaic of ONE
+    tile and said nothing.
+    """
+
+    def test_a_geotiff_and_a_geopackage_tile_are_refused_in_words(self):
+
+        """
+        The real case. A GeoTIFF's band is marked Gray and the same
+        heights in a GeoPackage are marked Undefined, and GDAL will
+        not join the two.
+        """
+
+        west = self.tile(0, 0, name="west")
+        east, _gpkg = self.in_geopackage(self.tile(1, 0), "east")
+
+        self.assertTrue(east.isValid())
+
+        with self.assertRaises(ValueError) as raised:
+            check_tiles([west, east])
+
+        message = str(raised.exception)
+
+        self.assertIn("colour interpretation", message)
+        self.assertIn("'west' as Gray", message)
+        self.assertIn("'east' as Undefined", message)
+        # The way out.
+        self.assertIn("GeoTIFF", message)
+
+
+    def test_two_geopackage_tiles_in_separate_files_are_fine(self):
+
+        """
+        It is the MIXTURE that GDAL refuses, not the format. Refusing
+        every GeoPackage raster would be the easy overcorrection.
+        """
+
+        west, _ = self.in_geopackage(self.tile(0, 0), "west")
+        east, _ = self.in_geopackage(self.tile(1, 0), "east")
+
+        check_tiles([west, east])
+
+        path = tempfile.mktemp(suffix=".vrt")
+        self._paths.append(path)
+
+        written = build_dem_mosaic([west, east], path)
+
+        mosaic = QgsRasterLayer(written, "mosaic")
+
+        self.assertEqual((mosaic.width(), mosaic.height()), (SIZE * 2, SIZE))
+        self.assertEqual(tiles_left_out(written, [west, east]), [])
+
+
+    def test_two_rasters_in_one_geopackage_are_refused_in_words(self):
+
+        west, gpkg = self.in_geopackage(
+            self.tile(0, 0), "west table", table="west"
+        )
+        east, _ = self.in_geopackage(
+            self.tile(1, 0), "east table", table="east", gpkg=gpkg
+        )
+
+        self.assertTrue(west.isValid() and east.isValid())
+
+        with self.assertRaises(ValueError) as raised:
+            check_tiles([west, east])
+
+        message = str(raised.exception)
+
+        self.assertIn("'west table' and 'east table'", message)
+        self.assertIn("same file", message)
+
+
+    def test_a_different_kind_of_number_is_refused_in_words(self):
+
+        west = self.tile(0, 0, name="west")
+        east = self.as_int16(self.tile(1, 0), "east")
+
+        with self.assertRaises(ValueError) as raised:
+            check_tiles([west, east])
+
+        message = str(raised.exception)
+
+        self.assertIn("kind of number", message)
+        self.assertIn("'west' as Float32", message)
+        self.assertIn("'east' as Int16", message)
+
+        # A cure that works for two GeoTIFFs - the SRTM-and-Copernicus
+        # case - not the "save it as a GeoTIFF" advice that belongs to
+        # the colour interpretation clash and does nothing here.
+        self.assertIn("Translate", message)
+        self.assertIn("Float32", message)
+        self.assertNotIn("not already a GeoTIFF", message)
+
+
+class TestTheNetUnderTheChecks(_TilesTestCase):
+
+    """
+    check_tiles() refuses the reasons for a skipped tile that are
+    known about. tiles_left_out() does not depend on knowing: it
+    reads the finished mosaic back and compares. These tests switch
+    check_tiles() off and prove the net holds on its own.
+    """
+
+    def test_a_mosaic_holding_every_tile_leaves_none_out(self):
+
+        west = self.tile(0, 0)
+        east = self.tile(1, 0)
+
+        path = tempfile.mktemp(suffix=".vrt")
+        self._paths.append(path)
+
+        written = build_dem_mosaic([west, east], path)
+
+        self.assertEqual(tiles_left_out(written, [west, east]), [])
+
+
+    def test_a_tile_missing_from_the_mosaic_is_named(self):
+
+        west = self.tile(0, 0, name="west")
+        east = self.tile(1, 0, name="east")
+        north = self.tile(0, -1, name="never joined")
+
+        path = tempfile.mktemp(suffix=".vrt")
+        self._paths.append(path)
+
+        written = build_dem_mosaic([west, east], path)
+
+        self.assertEqual(
+            [layer.name() for layer in tiles_left_out(
+                written, [west, east, north]
+            )],
+            ["never joined"]
+        )
+
+
+    def test_a_tile_gdal_skips_is_caught_and_the_mosaic_removed(self):
+
+        """
+        The 2026-11-13 failure exactly, with the up-front check
+        switched off: GDAL drops the GeoPackage tile and reports
+        success. The run must fail naming it, and must not leave the
+        one-tile mosaic lying where a whole one was asked for - it
+        opens, it looks right, and everything run against it stops
+        at an edge the user believes is gone.
+        """
+
+        west = self.tile(0, 0, name="west")
+        east, _gpkg = self.in_geopackage(self.tile(1, 0), "east")
+
+        path = tempfile.mktemp(suffix=".vrt")
+        self._paths.append(path)
+
+        with patch.object(dem_mosaic, "check_tiles", lambda layers: None):
+
+            with self.assertRaises(ValueError) as raised:
+                build_dem_mosaic([west, east], path)
+
+        message = str(raised.exception)
+
+        self.assertIn("left 'east' out of the mosaic", message)
+        self.assertIn("removed", message)
+        self.assertFalse(os.path.exists(path))
+
+
+class TestWhatCountsAsTheSameRaster(_TilesTestCase):
+
+    """
+    Found in review 2026-12-20: the same-file check and the
+    de-duplication judged "the same raster" differently, and every
+    member of a zip was treated as the zip itself.
+    """
+
+    def test_tiles_inside_a_zip_are_refused_for_the_real_reason(self):
+
+        """
+        They were refused as "two rasters kept in one GeoPackage",
+        which was wrong. They cannot be joined through Processing
+        all the same: QGIS's own gdal:buildvirtualraster hands GDAL
+        the zip without the member name. So the refusal stays and the
+        reason is put right.
+        """
+
+        west, east = self.in_zip(
+            [self.tile_path(0, 0), self.tile_path(1, 0)]
+        )
+
+        layers = [
+            QgsRasterLayer(west, "west in zip"),
+            QgsRasterLayer(east, "east in zip"),
+        ]
+
+        self.assertTrue(all(layer.isValid() for layer in layers))
+
+        with self.assertRaises(ValueError) as raised:
+            check_tiles(layers)
+
+        message = str(raised.exception)
+
+        self.assertIn("'west in zip' and 'east in zip' are still inside", message)
+        self.assertIn("Extract", message)
+        self.assertNotIn("GeoPackage", message)
+
+
+    def test_two_members_of_one_zip_are_two_tiles(self):
+
+        """
+        Not merged away by de-duplication - so that the user is told
+        about both, rather than told to choose at least two.
+        """
+
+        west, east = self.in_zip(
+            [self.tile_path(0, 0), self.tile_path(1, 0)]
+        )
+
+        layers = [QgsRasterLayer(west, "a"), QgsRasterLayer(east, "b")]
+
+        self.assertEqual(distinct_tiles(layers), layers)
+
+
+    def test_one_file_reached_two_ways_counts_once(self):
+
+        path = self.tile_path(0, 0)
+
+        link = tempfile.mktemp(suffix=".tif")
+        os.symlink(path, link)
+        self._paths.append(link)
+
+        first = QgsRasterLayer(path, "by its own path")
+        second = QgsRasterLayer(link, "through a link")
+
+        self.assertEqual(distinct_tiles([first, second]), [first])
+
+
+    def test_two_tables_of_one_geopackage_are_not_merged_away(self):
+
+        """
+        The opposite mistake would be worse: two different rasters
+        that happen to share a file, quietly reduced to one, and a
+        mosaic built with a tile missing. They must both survive
+        de-duplication, for check_tiles() to refuse in words.
+        """
+
+        west, gpkg = self.in_geopackage(
+            self.tile(0, 0), "west table", table="west"
+        )
+        east, _ = self.in_geopackage(
+            self.tile(1, 0), "east table", table="east", gpkg=gpkg
+        )
+
+        self.assertEqual(distinct_tiles([west, east]), [west, east])
+
+
+class _Captured(QgsProcessingFeedback):
+
+    def __init__(self):
+
+        super().__init__()
+
+        self.warnings = []
+        self.infos = []
+
+
+    def pushWarning(self, message):
+
+        self.warnings.append(message)
+
+
+    def pushInfo(self, message):
+
+        self.infos.append(message)
+
+
+class TestWhatTheAlgorithmSays(_TilesTestCase):
+
+    """
+    The three things DemMosaicAlgorithm says after a successful run.
+    None of them had a test until 2026-12-20, so any could have
+    stopped appearing without anything failing.
+    """
+
+    def _said(self, tiles, output=QgsProcessing.TEMPORARY_OUTPUT):
+
+        import processing
+
+        feedback = _Captured()
+
+        written = processing.run(
+            ALGORITHM,
+            {"INPUT": tiles, "OUTPUT": output},
+            feedback=feedback
+        )["OUTPUT"]
+
+        self._paths.append(written)
+
+        return feedback
+
+
+    def test_a_temporary_mosaic_says_it_will_not_survive(self):
+
+        """
+        The check is a prefix comparison against Processing's own
+        temporary folder - exactly the kind that can quietly never
+        match.
+        """
+
+        said = self._said([self.tile_path(0, 0), self.tile_path(1, 0)])
+
+        self.assertTrue(
+            any("will not survive closing QGIS" in m for m in said.warnings),
+            said.warnings
+        )
+
+
+    def test_a_saved_mosaic_does_not_say_it(self):
+
+        path = tempfile.mktemp(suffix=".vrt")
+
+        said = self._said(
+            [self.tile_path(0, 0), self.tile_path(1, 0)], output=path
+        )
+
+        self.assertFalse(
+            any("will not survive" in m for m in said.warnings),
+            said.warnings
+        )
+
+
+    def test_tiles_in_an_l_warn_how_much_is_empty(self):
+
+        said = self._said([
+            self.tile_path(0, 0),
+            self.tile_path(1, 0),
+            self.tile_path(0, 1),
+        ])
+
+        self.assertTrue(
+            any("leave 25% of the mosaic empty" in m for m in said.warnings),
+            said.warnings
+        )
+
+
+    def test_tiles_that_fill_their_rectangle_do_not(self):
+
+        said = self._said([self.tile_path(0, 0), self.tile_path(1, 0)])
+
+        self.assertFalse(
+            any("of the mosaic empty" in m for m in said.warnings),
+            said.warnings
+        )
+
+
+    def test_a_coarser_tile_is_mentioned(self):
+
+        said = self._said([
+            self.tile_path(0, 0),
+            self.tile_path(1, 0, pixel_size=PIXEL * 2),
+        ])
+
+        self.assertTrue(
+            any("not all at the same resolution" in m for m in said.infos),
+            said.infos
+        )
 
 
 class TestUncoveredFraction(_TilesTestCase):

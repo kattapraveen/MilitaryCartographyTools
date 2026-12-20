@@ -317,6 +317,122 @@ class TestPlacement(_StackTestCase):
         )
 
 
+class TestRolesStillHoldAgainstTheRestOfTheProject(_StackTestCase):
+
+    """
+    The stack orders terrain layers against EACH OTHER. It must not
+    undo the role placement it was built on: a full-coverage raster
+    still belongs at the foot of the panel, under the grids and the
+    symbology, and an analysis overlay still belongs at the head.
+
+    Found in review 2026-12-20. The first rule put a new layer
+    directly below the last terrain layer that outranked it - and a
+    lone Viewshed sits at index 0, so a tint generated after it
+    landed at index 1, above everything the user had.
+    """
+
+    def test_a_tint_after_a_viewshed_still_goes_under_the_grids(self):
+
+        self.place("Viewshed", fallback=TOP, kind="Polygon")
+        self.place("UTM Grid", kind="Polygon")       # TOP: under Viewshed
+        self.place("Land Units", kind="Point")
+
+        self.assertEqual(
+            self.order(), ["Land Units", "UTM Grid", "Viewshed"]
+        )
+
+        # Rearranged the way a user would have it: overlay first,
+        # then their own layers.
+        root = self.project.layerTreeRoot()
+        viewshed = root.findLayers()[2]
+        clone = viewshed.clone()
+        root.insertChildNode(0, clone)
+        root.removeChildNode(viewshed)
+
+        self.assertEqual(
+            self.order(), ["Viewshed", "Land Units", "UTM Grid"]
+        )
+
+        self.place("Hypsometric Tint", fallback=BOTTOM)
+
+        self.assertEqual(
+            self.order(),
+            ["Viewshed", "Land Units", "UTM Grid", "Hypsometric Tint"]
+        )
+
+
+    def test_a_hillshade_after_contours_still_goes_under_the_grids(self):
+
+        self.place("UTM Grid", kind="Polygon")
+        self.place("Contours", fallback=BOTTOM, kind="LineString")
+
+        self.assertEqual(self.order(), ["UTM Grid", "Contours"])
+
+        self.place("Combined Hillshade", fallback=BOTTOM)
+
+        self.assertEqual(
+            self.order(), ["UTM Grid", "Contours", "Combined Hillshade"]
+        )
+
+
+    def test_tanaka_after_a_tint_still_goes_over_the_grids(self):
+
+        """
+        The other direction. Tanaka is an overlay; with only a tint
+        below it in the stack, it belongs at the head of the panel
+        where it always went, not tucked directly on the tint under
+        the user's grids.
+        """
+
+        self.place("Hypsometric Tint", fallback=BOTTOM)
+        self.place("UTM Grid", kind="Polygon")
+
+        self.assertEqual(self.order(), ["UTM Grid", "Hypsometric Tint"])
+
+        self.place("Tanaka Contours", fallback=TOP, kind="LineString")
+
+        self.assertEqual(
+            self.order(),
+            ["Tanaka Contours", "UTM Grid", "Hypsometric Tint"]
+        )
+
+
+    def test_the_whole_stack_with_a_grid_in_it_is_order_independent(self):
+
+        """
+        The order-independence property again, with a non-terrain
+        layer in the tree - which is where the first rule broke.
+        """
+
+        names = [
+            ("Hypsometric Tint", BOTTOM, "Point"),
+            ("Combined Hillshade", BOTTOM, "Point"),
+            ("Contours", BOTTOM, "LineString"),
+            ("Tanaka Contours", TOP, "LineString"),
+            ("Viewshed", TOP, "Polygon"),
+        ]
+
+        def build(sequence):
+
+            self.project.removeAllMapLayers()
+            self.project.layerTreeRoot().removeAllChildren()
+
+            self.place("UTM Grid", kind="Polygon")
+
+            for name, fallback, kind in sequence:
+                self.place(name, fallback=fallback, kind=kind)
+
+            return self.order()
+
+        expected = [
+            "Viewshed", "Tanaka Contours", "UTM Grid",
+            "Contours", "Combined Hillshade", "Hypsometric Tint",
+        ]
+
+        self.assertEqual(build(names), expected)
+        self.assertEqual(build(list(reversed(names))), expected)
+
+
 class TestPlacementInsideAGroup(_StackTestCase):
 
     def test_a_layer_follows_its_neighbour_into_a_group(self):

@@ -2,7 +2,7 @@
 name=Military Cartography Tools
 qgisMinimumVersion=3.44.0
 qgisMaximumVersion=4.99.0
-description=Military cartography, MIL-STD-2525D/E and APP-6D/E tactical graphics, MGRS, and terrain analysis tools for QGIS. Runs fully offline - no external services, no data ever leaves your machine.
+description=Military cartography, MIL-STD-2525D/E and APP-6D/E tactical graphics, a separate non-NATO symbology scheme, MGRS, and terrain analysis tools for QGIS. Runs fully offline - no external services, no data ever leaves your machine.
 author=Praveen Kumar
 license=GPL-2.0+
 email=kattapraveen.kr@gmail.com
@@ -23,13 +23,18 @@ changelog=1.6.0
     - New DEM Mosaic tool: joins neighbouring DEM tiles into one
       layer, so the terrain tools can work across the boundaries
       between them. Nothing is copied - the mosaic is an index to
-      the tiles - and it refuses tiles in mixed coordinate systems
-      rather than quietly leaving them out.
+      the tiles - and it refuses any set of tiles it could not join
+      completely, naming them, where QGIS's own Build Virtual Raster
+      quietly leaves the odd ones out: mixed coordinate systems,
+      mixed file formats, two rasters in one GeoPackage.
     - Viewshed and Sensor Coverage now say when a result was cut
       short by the edge of the DEM, on which side and by how far.
       Nothing beyond the DEM was ever analysed; until now nothing
       said so either, and a result that stops in a straight line
-      looks finished.
+      looks finished. Sensor Coverage also names any sensor placed
+      off the DEM altogether, which used to draw nothing in silence,
+      and Line of Sight's message for a point off the DEM now points
+      at DEM Mosaic.
     - A new terrain layer is placed in one fixed order against the
       terrain layers already in the project - line work over shaded
       relief over the tint - so the result no longer depends on
@@ -319,7 +324,7 @@ changelog=1.6.0
       print-layout production, grid convergence and magnetic declination
       (WMM2025) expression functions.
 
-about=Military Cartography Tools (MCT) is a QGIS plugin providing tools for military mapping, including MIL-STD-2525D/E and APP-6D/E tactical graphics (control measures and entity symbols, drawn as real QGIS symbology rather than stamped images, so they scale and print correctly at any map scale, with a per-layer edition switch to choose which standard a symbology layer is built against), MGRS coordinate handling, military grid generation, layout automation, coordinate conversion, cartographic utilities, terrain analysis (illuminated contours, hypsometric tint, line of sight, combined hillshade, and viewshed/dead-ground analysis), and navigation/production tools (bearing/range, GPX/KML waypoint import/export, and batch print-sheet generation tiling a large area). Every tool runs entirely offline against local data - GDAL/QGIS Processing, a bundled World Magnetic Model, and your own DEM - with no external services, API calls, or telemetry of any kind, making it suitable for use with sensitive or classified data.
+about=Military Cartography Tools (MCT) is a QGIS plugin providing tools for military mapping, including MIL-STD-2525D/E and APP-6D/E tactical graphics (control measures and entity symbols, drawn as real QGIS symbology rather than stamped images, so they scale and print correctly at any map scale, with a per-layer edition switch to choose which standard a symbology layer is built against), a separate non-NATO symbology scheme (nine layers and 173 entities with their own affiliation colours, entity names and hand-built icons - not MIL-STD-2525 or APP-6, and kept on layers of their own so it changes nothing about the NATO symbology), MGRS coordinate handling, military grid generation, layout automation, coordinate conversion, cartographic utilities, terrain analysis (plain and illuminated contours, hypsometric tint, combined hillshade, line of sight, viewshed/dead-ground analysis and multi-sensor coverage, with a tool for joining DEM tiles into one seamless mosaic), and navigation/production tools (bearing/range, geodesic range rings for an aircraft's radius of action, GPX/KML waypoint import/export, and batch print-sheet generation tiling a large area). Every tool runs entirely offline against local data - GDAL/QGIS Processing, a bundled World Magnetic Model, and your own DEM - with no external services, API calls, or telemetry of any kind, making it suitable for use with sensitive or classified data.
 
 tracker=https://github.com/kattapraveen/MilitaryCartographyTools/issues
 repository=https://github.com/kattapraveen/MilitaryCartographyTools
@@ -333,4 +338,4 @@ deprecated=False
 
 hasProcessingProvider=False
 
-tags=MGRS,military,cartography,grid,UTM,coordinates,layout,mapping,terrain,DEM,hillshade,viewshed,line of sight,offline,GPX,KML,waypoints,bearing,range,print layout,MIL-STD-2525,MIL-STD-2525E,APP-6,APP-6E,NATO,tactical graphics,control measures,symbology
+tags=MGRS,military,cartography,grid,UTM,coordinates,layout,mapping,terrain,DEM,hillshade,contours,viewshed,line of sight,range rings,offline,GPX,KML,waypoints,bearing,range,print layout,MIL-STD-2525,MIL-STD-2525E,APP-6,APP-6E,NATO,non-NATO,tactical graphics,control measures,symbology

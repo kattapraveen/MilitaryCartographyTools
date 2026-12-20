@@ -752,6 +752,38 @@ def sensors_cut_off_by_dem_edge(dem_layer, points_layer, level):
     return cut_off
 
 
+def sensors_off_the_dem(dem_layer, points_layer, level):
+
+    """
+    The designation of every sensor on points_layer that stands
+    outside dem_layer altogether, in layer order.
+
+    Such a sensor is skipped by _sensor_footprints() rather than
+    failing the whole regeneration, deliberately - the rest of the
+    laydown is still valid. But it was skipped in silence, so a
+    sensor placed a few pixels off the edge of a tile simply drew
+    nothing, with no word that it had been left out or why. This is
+    what lets the manager say so.
+
+    The test is the one visible_area_at_altitude() itself applies,
+    so a sensor is listed here exactly when it is skipped there.
+    """
+
+    to_dem_crs = QgsCoordinateTransform(
+        WGS84,
+        dem_layer.crs(),
+        QgsProject.instance()
+    )
+
+    dem_extent = dem_layer.extent()
+
+    return [
+        observation[2]
+        for observation in _sensor_observations(points_layer, level)
+        if not dem_extent.contains(to_dem_crs.transform(observation[0]))
+    ]
+
+
 def _perimeter_segments(footprints):
 
     """

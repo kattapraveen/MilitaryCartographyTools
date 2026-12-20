@@ -36,6 +36,16 @@ Anything further is unscheduled and undocumented by choice. If it
 happens it will be in its own time, and it will appear here once it
 exists rather than beforehand.
 
+**Where things stand, 2026-12-20.** The paragraph above dates from
+1.3.0 and still holds as a policy: what came after was asked for by
+the maintainer, not planned. **v1.4.1 is the newest tag and what users
+receive.** 1.5.0 (the non-NATO scheme) was versioned but never
+uploaded and is rolled into **1.6.0** - Contours, Range Rings, DEM
+Mosaic, the terrain tools as Processing algorithms, and the fixes
+recorded at the end of this file. 1.6.0 is prepared, not tagged and
+not uploaded, and waits on the maintainer's smoke test. This line is
+dated because the last one like it went stale for eleven days.
+
 ---
 
 ## Phase 1 — Finish the MGRS tools
@@ -15689,3 +15699,298 @@ that imports the test package.
   nothing was tested against one.
 - The mosaic's own outer edge still cuts, and the warning still
   says so. That is correct.
+
+
+## The mosaic dropped a tile and said nothing; three loose ends closed (2026-11-13)
+
+The entry above ended with three things not done. The maintainer:
+*"finish the rest of the pending tasks - line of sight, sensor off
+dem and mosaic against a stored raster - you can use tanzania dem"*.
+
+The third found a defect in the tool written the same day.
+
+### DEM Mosaic silently left a tile out
+
+Two abutting 1200 x 1200 tiles were cut from the Tanzania SRTM DEM
+with the seam just west of Kilimanjaro's summit, one written as a
+GeoTIFF and one as a raster inside a GeoPackage, and joined through
+`militarycartographytools:demmosaic`:
+
+    built in 0.07 s | valid True | 1200 x 1200
+    west tile centre: tile 1369 m | mosaic 1369 m | match
+    east tile centre: tile 5704 m | mosaic nan m  | MISMATCH
+    the .vrt points at: ['west.tif']
+
+A valid mosaic of ONE tile, reported as success. Everything run
+against it stopped at the seam exactly as before, behind a layer
+called DEM Mosaic. This is precisely the class of result the tool
+was written to refuse - it already refused mixed coordinate systems
+for this reason - and it missed this one.
+
+GDAL's own log had the cause:
+
+    Warning 1: gdalbuildvrt does not support heterogeneous band color
+    interpretation: expected Gray, got Undefined. Skipping .../dem.gpkg
+    Process completed successfully
+
+**It is not about GeoPackage.** A single-band GeoTIFF's band is
+marked Gray; the same heights in a GeoPackage, and in most other
+formats, are marked Undefined. The label means nothing for elevation
+and `gdalbuildvrt` will not join tiles that differ in it. A holding
+of GeoTIFF tiles with one DTED or `.hgt` tile among them would go
+the same way.
+
+Two more things measured along the way. `-strict` makes
+`gdalbuildvrt` exit with an error instead of skipping, but
+`gdal:buildvirtualraster` logs "Process returned error code 1" and
+still returns normally, so it is no help from Processing. And QGIS
+hands GDAL the bare `.gpkg` path, not `GPKG:<file>:<table>` - which
+works when the file holds one raster and cannot when it holds two.
+
+### The fix: refuse what is known, and verify regardless
+
+`check_tiles()` now also refuses, naming the tiles: bands that
+differ in **colour interpretation**, bands that differ in **number
+type** (the same skip, by another clause), and **two rasters stored
+in one file**. All three give the same cure - save the odd ones as
+GeoTIFF.
+
+And because `gdalbuildvrt` has other reasons to skip a tile and may
+grow more, nothing relies on having listed them. `tiles_left_out()`
+reads the finished mosaic's own source list back and compares it
+with what was asked for. If anything is missing,
+`build_dem_mosaic()` fails naming the tiles and **deletes the
+incomplete mosaic**: left in place it opens, looks right, and is
+wrong.
+
+It was not made to "just work" by wrapping each odd tile in a VRT of
+its own with the label overridden. That is possible, and it leaves a
+mosaic depending on a folder of intermediate files that all have to
+stay put. Refusing with the cure is the thinner thing, and the tool
+is meant to be thin. Open to revisiting if mixed-format holdings
+turn out to be common.
+
+### Verified on the Tanzania tiles, both builds, identical
+
+    1. GeoTIFF + GeoTIFF            built 2400 x 1200, heights match
+         west tile alone: east limit 37.200 | 30.1 km2 | cut: east by 7.8 km
+         mosaic         : east limit 37.213 | 30.5 km2 | cut: none
+    2. GeoTIFF + GeoPackage         REFUSED: colour interpretation,
+                                    'west.tif' as Gray, 'east' as Undefined
+    3. GeoPackage + GeoPackage      built 2400 x 1200, heights match,
+         (one file each)            same viewshed result as case 1
+    4. two rasters, one GeoPackage  REFUSED
+    5. case 2, check_tiles() off    REFUSED by tiles_left_out() alone;
+                                    no file left behind
+
+Case 3 matters as much as case 2: it is the MIXTURE GDAL refuses,
+not the format, and refusing every GeoPackage raster would have been
+the easy overcorrection. The viewshed gains only 0.4 km2 across the
+seam here because Kilimanjaro's own slopes block most of the view
+east - which is the terrain doing its job, on real data, rather than
+a flat synthetic circle.
+
+The 2026-10-20 note that a raster inside a GeoPackage "cannot be
+clipped by the GDAL tools" did NOT reproduce here:
+`clip_and_reproject_dem()` clipped the single-table GeoPackage tile
+without complaint on both builds. That note concerned
+`gdal_translate` and a layer resolved by the GUI; this was
+`gdal:warpreproject` on a layer addressed by hand. Not retested
+through the GUI, so the old note is left standing rather than
+withdrawn.
+
+### Sensors off the DEM altogether
+
+`_sensor_footprints()` skips a sensor outside the DEM rather than
+failing the regeneration - deliberate, and kept. It did so in
+silence. `sensors_off_the_dem()` now lists them and the manager says
+so, once per change, on the same rule as the edge warning - including
+the case where EVERY sensor is off the DEM and nothing is drawn,
+which is when a word is most wanted. A sensor off the DEM is not
+also reported as cut off; they are two conditions with two cures.
+
+The guide was read first this time. It recorded no decision either
+way about this silence.
+
+### Line of Sight
+
+It already refused when either point was off the DEM. The message
+now says why that is fatal - one DEM layer, both points on it - and
+points at DEM Mosaic for the case of two tiles. The guide's Line of
+Sight section says the same.
+
+### Count
+
+    before   2172 tests
+    after    2184 tests
+
+Twelve: seven in `tests/test_dem_mosaic.py` - the four refusals,
+separate GeoPackages joining cleanly, and the net under them proved
+with `check_tiles()` patched out - and five in
+`tests/test_sensor_coverage_manager.py`.
+
+### Still open
+
+- The mosaic's refusal for mixed formats tells the user to export to
+  GeoTIFF by hand. Doing it for them is the obvious next step and
+  was deliberately not taken.
+- The edge warning and the off-DEM warning are independent, so a
+  laydown with both conditions gets two messages on one save.
+
+
+## Code review, housekeeping and cleanup after a month away (2026-12-20)
+
+Asked: *"we've not worked on this for sometime, do a full code
+review, housekeeping and cleanup"*.
+
+### What was reviewed, and how deeply
+
+Since v1.4.1 there are 113 unreleased commits and ~31,000 changed
+lines of Python - too much to read line by line with care in one
+sitting, so the review was anchored to what had never been reviewed:
+
+- **In full**: everything after the last code review (2026-11-03) -
+  the five unpushed commits and the uncommitted follow-up work. 17
+  files, ~1,600 lines of code, read hunk by hunk with each touched
+  function's callers traced.
+- **A lighter pass**: Range Rings, the one 1.6.0 tool that could not
+  be placed in any earlier review.
+
+Not re-reviewed: the Contours tool and the Processing base classes,
+which the 2026-11-03 review covered.
+
+### Findings in the unreviewed code - all fixed
+
+**1. A tint generated after a Viewshed buried the user's grids.** The
+stack rule of 2026-11-13 put a new layer directly below the last
+terrain layer that outranked it, and a lone Viewshed sits at index 0
+- so a Hypsometric Tint landed at index 1, above the grids, unit
+symbols and basemap, which is exactly what role placement existed to
+prevent. With a grid in the project the rule was not even
+order-independent: the overlays ended up under the grid in one
+generation order and over it in the other. Now each layer takes the
+valid position nearest its own role's edge - a base directly above
+the topmost terrain layer that does not outrank it, else the bottom;
+an overlay directly below the bottommost one that does, else the top.
+All 19 tests written for the first rule still pass unchanged; four new
+ones put a grid in the tree.
+
+**2. Tiles inside a zip were refused for the wrong reason.**
+`_file_of()` dropped the member name, so two tiles from one zip were
+refused as "two rasters kept in one GeoPackage". The first fix -
+accept them, since `gdal.BuildVRT()` joins them fine - was wrong, and
+a test caught it: QGIS's own `gdal:buildvirtualraster` **writes an
+archive member to GDAL's input list as the archive alone**, so
+through Processing nothing is built at all. Measured on both builds.
+They are still refused, now saying why: extract the tiles first.
+
+**3. The mixed number-type refusal gave a cure that cannot work.**
+GDAL does skip a Float32 tile beside an Int16 one (confirmed), but
+the message - shared with the colour-interpretation case - said to
+save the odd tiles as GeoTIFF. SRTM (Int16) beside Copernicus
+(Float32), both already GeoTIFF, is the commonest pairing there is.
+Each refusal now has its own cure: Translate to Float32 for the
+first.
+
+**4. The once-per-change DEM warnings outlived their project.**
+Keyed by level only and never cleared, so opening another project
+with a laydown cut the same way said nothing in a project where the
+warning had never been seen. Now cleared on `QgsProject.cleared`,
+which runs at the start of every project read as well as on File >
+New. The test was confirmed to fail with the fix removed.
+
+**5. The mosaic's three post-build messages had no test** - gap,
+resolution and temporary-file - the last a string-prefix check that
+could quietly never match. Five tests now.
+
+**6. De-duplication and the same-file check disagreed** about what
+"the same raster" is. Both now use one identity: the real file, plus
+the archive member or GeoPackage table inside it.
+
+### Range Rings - three fixes
+
+- Re-raised a refusal **inside** its `except` block, the pattern
+  `_terrain_base.generate()` documents as the QGIS 3.44 `GDALClose`
+  segfault. It predated that rule and was never brought into line.
+- Radii accepted `;` as a separator but names did not, so
+  `600; 1200` named `Combat; Ferry` gave one ring called
+  "Combat; Ferry" and one called "1200 km".
+- A multipoint feature got **one** ring at the centroid of its points
+  - for two bases across a gulf, a ring around the sea and neither
+  base. Now one ring per point.
+
+Each had a test written first and seen to fail.
+
+### Housekeeping
+
+- **Bandit was not clean.** `tiles_left_out()` parses the mosaic's
+  VRT with ElementTree (B405, B314), added in the uncommitted
+  follow-up of 2026-11-13 after the last clean scan - and that
+  session had listed the re-scan as left to do. The Plugin
+  Repository's upload scan would have refused it. The file parsed is
+  the VRT GDAL has just written from the user's own tiles, and the
+  expat QGIS ships (2.7.4 / 2.8.3) has refused runaway entity
+  expansion since 2.4, so it is annotated in place with the reason,
+  as this project's other false positives are. Asking GDAL for the
+  VRT's file list instead was tried and rejected: it adds each
+  source's sidecar files and breaks the count the last check relies
+  on. Bandit now 0 / 0 / 0.
+- **detect-secrets**: four hits, all in example pages of the
+  untracked `milsymbol-3.0.4/` source copy, which is not shipped.
+- **pyflakes** over every tracked Python file: four findings, all in
+  tests. Three were the GDAL close-by-assignment idiom, now `del`;
+  the fourth is a deliberate import inside `assertRaises(ImportError)`.
+- **The user guide's footer still said 1.5.0** under a 1.6.0 header.
+  The check that passed last session looked for the header string
+  only.
+- **`metadata.txt`'s `about=`** described the terrain tools as of
+  0.2.0. Now names Contours, Sensor Coverage, Range Rings and DEM
+  Mosaic; `contours` and `range rings` added to `tags=`.
+- **`metadata.txt` never mentioned the non-NATO scheme**, though it
+  has shipped since 1.5.0 and the README and the guide describe it.
+  Added to `description=` and `about=`, in the 1.5.0 changelog's own
+  words, and `non-NATO` to `tags=` - at the maintainer's request.
+- **The non-NATO tracker** said 1.5.0 was "released". It never was.
+- **This file's status block** named 1.3.0 as the newest work; a
+  dated line now says where things stand.
+- GitHub listing, branches and tags checked and still accurate; the
+  ignored files in the checkout are all intentional.
+
+### Left alone on purpose
+
+**`hasProcessingProvider=False`** although the plugin registers a
+Processing provider. The provider is registered in `initGui()` and
+there is no `initProcessing()`. With the flag on, QGIS's headless
+loader (`qgis_process`) would try the plugin and log "plugin has no
+initProcessing() method". Doing it properly - registering in
+`initProcessing()` so the algorithms also work from `qgis_process` -
+is a small refactor and the maintainer's call.
+
+**Decided: leave it off.** The November problems the maintainer
+remembered - no layer added, Cancel inert, the Layers panel taken down
+- came from running the tools as Processing algorithms inside the
+desktop app, and had nothing to do with this flag, which has not
+changed since the first commit. Both builds' `qgis/utils.py` show the
+desktop app starts a plugin through `initGui()` alone; only
+`startProcessingPlugin()`, used by the headless loader, ever calls
+`initProcessing()`. So the flag changes nothing in the desktop app,
+and turning it on would buy only command-line use - by way of a new
+start-up path with no QGIS window, the same class of risk as
+November - for a capability nobody has asked for. Revisit if running
+these tools from `qgis_process` is ever wanted.
+
+### Count
+
+    before   2184 tests
+    after    2202 tests
+
+Four in `test_layer_order.py`, nine in `test_dem_mosaic.py`, two in
+`test_sensor_coverage_manager.py`, three in `test_range_rings.py`.
+
+### Still open
+
+- Range rings that cross the antimeridian or contain a pole come out
+  wrong in EPSG:4326. Not hit by any area this plugin has been used
+  over; noted, not fixed.
+- The mosaic tool could convert mixed-format or mixed-type tiles
+  itself rather than tell the user how. Still deliberately not done.

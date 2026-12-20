@@ -1903,9 +1903,11 @@ Meta-questions likely to come up regardless of category/domain.
 - [x] **Merged into main (2026-09-30)** - "let's merge it into main",
       reversing the standing rule that had kept the branch off main
       since it began. `--no-ff`, so the eighty-seven commits sit behind
-      one revertable commit. Released as 1.5.0 the same day, the
+      one revertable commit. Versioned 1.5.0 the same day, the
       first version to carry the scheme; 1.4.1 remains the last one
-      without it.
+      without it. *Corrected 2026-12-20: this said "released". 1.5.0
+      was never uploaded; it is rolled into 1.6.0, which is not
+      uploaded either, so 1.4.1 is still what users receive.*
 - [x] **The user guide, Section 12 (2026-09-30)** - the scheme is
       documented, with all 173 entities drawn: point symbols as inline
       SVG from the engine, and the echelon marks, area fills and line

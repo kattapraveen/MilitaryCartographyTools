@@ -34,6 +34,7 @@ from .sensor_coverage import (
     generate_sensor_coverage,
     points_layer_name,
     sensors_cut_off_by_dem_edge,
+    sensors_off_the_dem,
     SENSOR_LEVELS,
 )
 
@@ -45,6 +46,28 @@ EDIT_HINT_DURATION_SECONDS = 8
 # A warning that lists every sensor on a long laydown runs off the end
 # of the message bar; past this many it says "and N more".
 MAX_SENSORS_NAMED_IN_WARNING = 4
+
+
+def _who(named, total):
+
+    """
+    The sensors a warning is about, as words: up to
+    MAX_SENSORS_NAMED_IN_WARNING designations, then "and N more" for
+    the rest - `total` counting the unnamed ones too, which are
+    counted and never listed as blanks. None when there is nobody to
+    name.
+    """
+
+    listed = named[:MAX_SENSORS_NAMED_IN_WARNING]
+    others = total - len(listed)
+
+    if listed and others:
+        return f"{', '.join(listed)} and {others} more"
+
+    if listed:
+        return ", ".join(listed)
+
+    return None
 
 
 class SensorCoverageManager:
@@ -67,6 +90,9 @@ class SensorCoverageManager:
         # speaks when that changes and not on every save. See
         # _warn_if_cut_off_by_dem_edge().
         self._last_edge_warning = {}
+
+        # The same, for sensors standing off the DEM altogether.
+        self._last_off_dem_warning = {}
 
 
     def wire(self, points_layer, level):
@@ -146,6 +172,12 @@ class SensorCoverageManager:
         # its replacement being wired.
         project.readProject.connect(self._on_project_read)
 
+        # What the DEM warnings last said belongs to the project they
+        # said it in. QgsProject.clear() runs at the start of every
+        # project read as well as on File > New, so this one signal
+        # covers both.
+        project.cleared.connect(self._forget_what_was_said)
+
 
     def uninstall(self):
 
@@ -154,6 +186,7 @@ class SensorCoverageManager:
         for signal, slot in (
             (project.layersAdded, self._on_layers_added),
             (project.readProject, self._on_project_read),
+            (project.cleared, self._forget_what_was_said),
         ):
 
             try:
@@ -173,7 +206,24 @@ class SensorCoverageManager:
 
         self._wired_layer_ids.clear()
 
+        self._forget_what_was_said()
+
         self.attach_existing()
+
+
+    def _forget_what_was_said(self, *args):
+
+        """
+        Clear the once-per-change memory of both DEM warnings.
+
+        It is keyed by level only, so until 2026-12-20 it outlived the
+        project it was about: open another project in the same session
+        with a laydown cut off the same way, and nothing was said in a
+        project where the warning had never been seen. Found in review.
+        """
+
+        self._last_edge_warning.clear()
+        self._last_off_dem_warning.clear()
 
 
     def regenerate_all(self):
@@ -291,6 +341,11 @@ class SensorCoverageManager:
             default_insert_position
         )
 
+        # Whether or not anything was drawn: a laydown with EVERY
+        # sensor off the DEM draws nothing at all, and that is the
+        # case most in need of a word.
+        self._warn_if_off_the_dem(dem_layer, points_layer, level)
+
         if coverage is None:
 
             # Nothing is visible from anywhere on this level any more -
@@ -311,6 +366,53 @@ class SensorCoverageManager:
             )
 
         return coverage
+
+
+    def _warn_if_off_the_dem(self, dem_layer, points_layer, level):
+
+        """
+        One message naming the sensors that stand outside the DEM
+        altogether and so drew no coverage.
+
+        They are skipped on purpose - one misplaced sensor should not
+        take the whole laydown down with it - but until 2026-11-13
+        they were skipped in silence. Said once per change, for the
+        reason given in _warn_if_cut_off_by_dem_edge().
+        """
+
+        off = sensors_off_the_dem(dem_layer, points_layer, level)
+
+        said = tuple(sorted(off))
+
+        if said == self._last_off_dem_warning.get(level.key, ()):
+            return
+
+        self._last_off_dem_warning[level.key] = said
+
+        if not off:
+            return
+
+        count = len(off)
+        who = _who([name for name in off if name], count)
+
+        subject = (
+            f"{count} sensor{'s' if count != 1 else ''} on "
+            f'"{points_layer.name()}" '
+            f"{'is' if count == 1 else 'are'} outside the DEM"
+        )
+
+        if who:
+            subject += f" ({who})"
+
+        self.iface.messageBar().pushWarning(
+            "Military Cartography Tools",
+            f"{subject} and {'draws' if count == 1 else 'draw'} no "
+            "coverage. A sensor can only be analysed where the DEM "
+            "has heights for the ground it stands on. Move a sensor "
+            "onto the DEM to include it - or, if it stands on a "
+            "neighbouring tile, join the tiles with Terrain Analysis "
+            "> DEM Mosaic and choose the mosaic in Sensor Coverage."
+        )
 
 
     def _warn_if_cut_off_by_dem_edge(self, dem_layer, points_layer, level):
@@ -355,22 +457,12 @@ class SensorCoverageManager:
         if not cut_off:
             return
 
-        named = [name for name, _shortfall in cut_off if name]
-        unnamed = len(cut_off) - len(named)
-
-        listed = named[:MAX_SENSORS_NAMED_IN_WARNING]
-        others = len(named) - len(listed) + unnamed
-
-        if listed and others:
-            who = f"{', '.join(listed)} and {others} more"
-
-        elif listed:
-            who = ", ".join(listed)
-
-        else:
-            who = None
-
         count = len(cut_off)
+
+        who = _who(
+            [name for name, _shortfall in cut_off if name],
+            count
+        )
 
         subject = (
             f"{count} sensor{'s' if count != 1 else ''} on "

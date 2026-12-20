@@ -151,7 +151,13 @@ def parse_rings(radii_text, names_text):
             "No radii given. Enter at least one, in kilometres."
         )
 
-    names = [part.strip() for part in (names_text or "").split(",")]
+    # The same separators as the radii, so the two lists can be typed
+    # alike. Until 2026-12-20 names split on "," only, and "Combat;
+    # Ferry" became one name for the first ring.
+    names = [
+        part.strip()
+        for part in (names_text or "").replace(";", ",").split(",")
+    ]
 
     rings = []
 
@@ -436,14 +442,21 @@ class RangeRingsAlgorithm(QgsProcessingAlgorithm):
                 self.invalidSourceError(parameters, self.INPUT)
             )
 
+        # The raise is OUTSIDE the except block, as everywhere else in
+        # algorithms/ - see _terrain_base.py's generate() for the QGIS
+        # 3.44 segfault that raising from inside one produced.
         try:
             rings = parse_rings(
                 self.parameterAsString(parameters, self.RADII, context),
                 self.parameterAsString(parameters, self.NAMES, context),
             )
+            bad_input = None
 
-        except ValueError as bad_input:
-            raise QgsProcessingException(str(bad_input))
+        except ValueError as refusal:
+            bad_input = str(refusal)
+
+        if bad_input is not None:
+            raise QgsProcessingException(bad_input)
 
         colour_hex = resolve_colour(
             self.parameterAsEnum(parameters, self.COLOUR, context),
@@ -500,10 +513,19 @@ class RangeRingsAlgorithm(QgsProcessingAlgorithm):
             if geometry is None or geometry.isEmpty():
                 continue
 
-            points.append(
-                to_wgs84.transform(
-                    QgsPointXY(geometry.centroid().asPoint())
-                )
+            # Every point of a multipoint, not its centroid. Until
+            # 2026-12-20 one feature gave one ring around the middle
+            # of its points - for two bases across a gulf, a ring
+            # around the sea and neither base.
+            if geometry.isMultipart():
+                vertices = geometry.asMultiPoint()
+
+            else:
+                vertices = [geometry.asPoint()]
+
+            points.extend(
+                to_wgs84.transform(QgsPointXY(vertex))
+                for vertex in vertices
             )
 
         if not points:

@@ -1077,3 +1077,229 @@ class TestCutOffByTheDemEdge(SensorCoverageTestCase):
 
         self.assertEqual(len(self.iface.messageBar().warnings), 2)
 
+
+class TestSensorsOffTheDem(SensorCoverageTestCase):
+
+    """
+    A sensor standing outside the DEM altogether is skipped, on
+    purpose, so one misplaced sensor does not take the laydown down
+    with it. Until 2026-11-13 it was skipped without a word.
+    """
+
+    def _set_up_level(self, level=LOW):
+
+        apply_dialog_values(
+            self.iface, self.manager, self.dem_layer, [level.key]
+        )
+
+        return self._points_layer_in_project(level)
+
+
+    def _off_the_dem(self, pixels_east=30):
+
+        extent = self.dem_layer.extent()
+
+        return QgsPointXY(
+            extent.xMaximum() + pixels_east * 0.0001,
+            extent.center().y()
+        )
+
+
+    def _off_dem_warnings(self):
+
+        return [
+            message
+            for _title, message in self.iface.messageBar().warnings
+            if "outside the DEM" in message
+        ]
+
+
+    def test_a_sensor_off_the_dem_is_named_and_the_rest_still_draw(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.5),
+            max_distance=200.0, designation="INSIDE"
+        )
+        self._add_sensor(
+            points, self._off_the_dem(),
+            max_distance=200.0, designation="ADRIFT"
+        )
+
+        # The laydown is still drawn - that part was always right.
+        self.assertIsNotNone(self.manager.regenerate(LOW))
+
+        warnings = self._off_dem_warnings()
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("1 sensor on", warnings[0])
+        self.assertIn("is outside the DEM (ADRIFT)", warnings[0])
+        self.assertIn("draws no coverage", warnings[0])
+        self.assertNotIn("INSIDE", warnings[0])
+        self.assertIn("DEM Mosaic", warnings[0])
+
+
+    def test_a_laydown_wholly_off_the_dem_says_so_too(self):
+
+        """
+        Nothing is drawn at all in this case, which is exactly when
+        an explanation is most wanted.
+        """
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._off_the_dem(30), designation="A"
+        )
+        self._add_sensor(
+            points, self._off_the_dem(60), designation="B"
+        )
+
+        self.assertIsNone(self.manager.regenerate(LOW))
+
+        warnings = self._off_dem_warnings()
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("2 sensors on", warnings[0])
+        self.assertIn("are outside the DEM (A, B)", warnings[0])
+        self.assertIn("draw no coverage", warnings[0])
+
+
+    def test_a_laydown_on_the_dem_says_nothing(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(points, self._lonlat_at(0.5), max_distance=200.0)
+
+        self.manager.regenerate(LOW)
+
+        self.assertEqual(self._off_dem_warnings(), [])
+
+
+    def test_it_is_said_once_not_on_every_save(self):
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.5), max_distance=200.0
+        )
+        self._add_sensor(
+            points, self._off_the_dem(), designation="ADRIFT"
+        )
+
+        for _ in range(4):
+            self.manager.regenerate(LOW)
+
+        self.assertEqual(len(self._off_dem_warnings()), 1)
+
+
+    def test_a_sensor_off_the_dem_is_not_also_reported_as_cut_off(self):
+
+        """
+        Two different conditions with two different cures. A sensor
+        that drew nothing has not had its coverage cut short.
+        """
+
+        points = self._set_up_level()
+
+        self._add_sensor(
+            points, self._lonlat_at(0.5), max_distance=200.0
+        )
+        self._add_sensor(
+            points, self._off_the_dem(),
+            max_distance=5000.0, designation="ADRIFT"
+        )
+
+        self.manager.regenerate(LOW)
+
+        self.assertEqual(len(self.iface.messageBar().warnings), 1)
+        self.assertIn(
+            "outside the DEM",
+            self.iface.messageBar().warnings[0][1]
+        )
+
+
+class TestWarningsBelongToTheirProject(SensorCoverageTestCase):
+
+    """
+    The once-per-change memory of the two DEM warnings is keyed by
+    level. Until 2026-12-20 nothing cleared it, so it outlived the
+    project it was about. Found in review.
+    """
+
+    def _cut_off_laydown(self, dem_layer):
+
+        apply_dialog_values(
+            self.iface, self.manager, dem_layer, [LOW.key]
+        )
+
+        points = self._points_layer_in_project(LOW)
+
+        extent = dem_layer.extent()
+
+        self._add_sensor(
+            points,
+            QgsPointXY(
+                extent.xMinimum() + extent.width() * 0.9,
+                extent.center().y()
+            ),
+            max_distance=300.0,
+            designation="EDGE"
+        )
+
+
+    def _edge_warnings(self):
+
+        return [
+            message
+            for _title, message in self.iface.messageBar().warnings
+            if "past the edge of the DEM" in message
+        ]
+
+
+    def test_a_new_project_hears_the_warning_again(self):
+
+        self.manager.install()
+
+        try:
+
+            self._cut_off_laydown(self.dem_layer)
+            self.manager.regenerate(LOW)
+
+            self.assertEqual(len(self._edge_warnings()), 1)
+
+            # File > New, or the start of opening another project:
+            # the project owns its layers and deletes them, so the
+            # DEM has to be brought in again.
+            QgsProject.instance().clear()
+            self.dem_layer = None
+
+            dem_again = QgsRasterLayer(self._dem_path, "test_dem")
+            QgsProject.instance().addMapLayer(dem_again)
+
+            self._cut_off_laydown(dem_again)
+            self.manager.regenerate(LOW)
+
+            self.assertEqual(len(self._edge_warnings()), 2)
+
+        finally:
+
+            self.manager.uninstall()
+
+
+    def test_uninstall_lets_go_of_the_cleared_signal(self):
+
+        self.manager.install()
+        self.manager.uninstall()
+
+        # A second clear must not reach a manager that has gone.
+        self.manager._last_edge_warning["low"] = ("kept",)
+
+        QgsProject.instance().clear()
+
+        self.assertEqual(self.manager._last_edge_warning, {"low": ("kept",)})
+
+        # The fixture's DEM went with the project.
+        self.dem_layer = None
+

@@ -123,29 +123,40 @@ def insert_in_stack(project, layer, fallback=TOP):
     Put `layer` in its place in the terrain stack, relative to
     whichever terrain layers are already in the project.
 
-    `fallback` is where it goes when there are none: TOP or BOTTOM,
-    each tool passing what it used before this existed, so a project
-    with one terrain layer in it behaves exactly as it always did.
+    `fallback` is the layer's ROLE as well as its fallback: TOP for an
+    overlay, BOTTOM for a base. Each tool passes what it used before
+    this module existed, so a project with one terrain layer in it
+    behaves exactly as it always did.
 
-    The rule, walking the tree from the top: go directly ABOVE the
-    first terrain layer that does not outrank this one. Failing that -
-    every terrain layer in the project belongs above this one - go
-    directly below the last of them.
+    The stack only fixes the order of terrain layers against each
+    other. Between two of them there is usually room - the user's
+    grids, symbology and basemap sit there - and the layer takes the
+    valid position nearest its own role's edge of the panel:
 
-    Two consequences worth stating, because the first draft of this
-    got the second one wrong and a test caught it.
+    - A base (BOTTOM) goes directly above the topmost terrain layer
+      that does not outrank it, or to the bottom of the tree if there
+      is none. So a tint stays under the grids, and contours go on
+      top of the tint they are read against.
+    - An overlay (TOP) goes directly below the bottommost terrain
+      layer that outranks it, or to the top of the tree if there is
+      none. So Tanaka Contours stays over the grids, under a Viewshed.
 
     Equal ranks count as "does not outrank", so a new layer goes on
-    top of its own peers rather than under them: generate a Viewshed
-    over an existing Line of Sight and the Viewshed is the one you
-    see. That is what all three analysis layers did before the stack
-    existed, and it is worth keeping - a freshly generated layer
-    hiding beneath an older one is the same surprise this module was
-    written to remove.
+    top of its peers rather than under them: generate a Viewshed over
+    an existing Line of Sight and the Viewshed is the one you see,
+    which is what all three analysis layers did before this existed.
 
-    Walking the tree rather than comparing ranks also means a layer
-    is placed beside a real neighbour, wherever the user has dragged
-    it, including into a group.
+    Placing beside a real node means a layer follows its neighbour
+    wherever the user has dragged it, including into a group.
+
+    The first version of this, 2026-11-13, used one rule for both
+    roles - above the first terrain layer that did not outrank it,
+    else below the last that did - and it put a tint generated after
+    a Viewshed directly under the Viewshed at the head of the panel,
+    burying the grids and symbology the role placement existed to
+    protect. With a grid in the tree it was not even order-
+    independent. Found in review 2026-12-20; see
+    tests/test_layer_order.py's TestRolesStillHoldAgainstTheRestOfTheProject.
     """
 
     root = project.layerTreeRoot()
@@ -156,6 +167,7 @@ def insert_in_stack(project, layer, fallback=TOP):
         _insert_at_edge(root, layer, fallback)
         return
 
+    # Every terrain layer already in the tree, top to bottom.
     known = []
 
     for node in root.findLayers():
@@ -170,19 +182,23 @@ def insert_in_stack(project, layer, fallback=TOP):
 
         other_rank = rank_of(other.name())
 
-        if other_rank is None:
-            continue
+        if other_rank is not None:
+            known.append((node, other_rank))
 
-        known.append((node, other_rank))
+    if fallback == BOTTOM:
 
-    for node, other_rank in known:
+        for node, other_rank in known:
 
-        if other_rank >= my_rank:
-            _insert_beside(node, layer, above=True)
-            return
+            if other_rank >= my_rank:
+                _insert_beside(node, layer, above=True)
+                return
 
-    if known:
-        _insert_beside(known[-1][0], layer, above=False)
-        return
+    else:
+
+        for node, other_rank in reversed(known):
+
+            if other_rank < my_rank:
+                _insert_beside(node, layer, above=False)
+                return
 
     _insert_at_edge(root, layer, fallback)

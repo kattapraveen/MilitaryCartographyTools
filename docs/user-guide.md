@@ -329,7 +329,10 @@ result no longer depends on which tool you happened to run first.
 Generate the tint and then the contours, or the other way round, and
 the panel ends up the same either way. Only the terrain layers are
 placed like this; your grids and symbology are left exactly where they
-are, and so is any terrain layer you have moved yourself.
+are, and so is any terrain layer you have moved yourself. Between the
+terrain layers there is room for your own: an overlay such as a
+Viewshed or Tanaka Contours stays above your grids and symbology, and
+a tint or hillshade stays below them.
 
 ---
 
@@ -371,14 +374,40 @@ map-sheet run what a map-sheet DEM would. This is also why there is no
 tool here for *splitting* a DEM that is too large: narrow the **Extent**
 instead, and leave the data in one piece.
 
-Three things the tool checks, because each produces a mosaic that looks
-right and is not:
+The tool checks several things, because each produces a mosaic that
+looks right and is not. QGIS's own Build Virtual Raster quietly leaves
+out any tile it will not join and reports success, which gives you a
+mosaic with a hole in it; this tool refuses instead, and names the
+tiles.
 
 - **The tiles must share one coordinate system.** If they do not, the
-  tool refuses and tells you which tile is in which. Reproject the odd
-  ones with **Raster → Projections → Warp (Reproject)**, then join the
-  results. QGIS's own Build Virtual Raster quietly leaves such tiles
-  out, which gives you a mosaic with a hole in it.
+  tool tells you which tile is in which. Reproject the odd ones with
+  **Raster → Projections → Warp (Reproject)**, then join the results.
+- **The tiles should all be the same kind of file.** A GeoTIFF and the
+  same heights stored in a GeoPackage, a DTED file or an `.hgt` file
+  describe themselves differently on the inside, and GDAL will not join
+  the two — even though the heights are identical. The tool tells you
+  which tiles differ. Save every tile that is not already a GeoTIFF as
+  one (right-click the layer → **Export → Save As**, format GeoTIFF)
+  and join those. Tiles that are *all* in the same other format are
+  fine as they are.
+- **The tiles must store their heights the same way.** SRTM keeps
+  whole metres and Copernicus keeps decimals, and GDAL will not join
+  the two even when both are GeoTIFFs — so saving them as GeoTIFF
+  again changes nothing. Convert every tile to decimals instead, with
+  **Raster → Conversion → Translate (Convert Format)** and **Float32**
+  as the output data type, and join those. Nothing is lost going that
+  way round.
+- **Tiles still inside a zip must be extracted first.** QGIS can show a
+  tile straight from a zip, but the tool that builds the mosaic is
+  handed the zip rather than the tile inside it, and cannot open that.
+- **Two rasters kept in the same GeoPackage cannot be joined from
+  there.** Export each as its own GeoTIFF first.
+- **Every tile you ticked is in the result, or there is no result.**
+  After building the mosaic the tool reads it back and checks. If GDAL
+  left a tile out for any other reason, the run fails, names the tile,
+  and removes the incomplete mosaic rather than leaving it where you
+  would mistake it for a whole one.
 - **Tiles that do not fill a rectangle leave a gap.** A mosaic is always
   a rectangle. Three tiles in an L leave the fourth corner empty, and
   the terrain tools read empty ground as **sea level** — so a viewshed
@@ -657,6 +686,12 @@ map canvas extent — the DEM is clipped to a box around wherever the observer
 and target actually are, so you can freely pan or zoom between clicking the
 first point and the second without losing it. The tool stays active across
 repeated pairs, like Coordinate Probe, until you select a different tool.
+
+**Both points have to be on the DEM you picked.** Line of Sight reads one
+DEM layer, and if either point falls outside it the tool says so and
+draws nothing — it will not guess at ground it has no heights for. When
+the observer is on one tile and the target on the next, join the tiles
+with [DEM Mosaic](#dem-mosaic) and check against the mosaic.
 
 ---
 
@@ -942,6 +977,12 @@ If you hold the neighbouring DEM tiles, join them with
 mosaic as the DEM. Otherwise, if a perimeter looks suspiciously
 rectangular, check your range against your DEM's extent before reading
 anything into it.
+
+**A sensor placed off the DEM altogether draws nothing, and the tool
+names it.** The rest of the laydown is still drawn — one misplaced
+sensor does not stop the others — and a message tells you which sensors
+were left out, once, on the same rule as above. Move the sensor onto
+the DEM, or join in the tile it stands on.
 
 ### Sensor points are temporary until you make them permanent
 

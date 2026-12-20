@@ -62,6 +62,21 @@ class TestParseRings(QgisTestCase):
         )
 
 
+    def test_names_tolerate_semicolons_too(self):
+
+        """
+        Radii have always accepted ";" as well as ",". Names did not,
+        so "600; 1200" named "Combat; Ferry" gave one ring called
+        "Combat; Ferry" and one called "1200 km". Found in review
+        2026-12-20.
+        """
+
+        self.assertEqual(
+            parse_rings("600; 1200", "Combat; Ferry"),
+            [("Combat", 600.0), ("Ferry", 1200.0)]
+        )
+
+
     def test_a_missing_name_falls_back_to_the_distance(self):
 
         self.assertEqual(
@@ -323,6 +338,80 @@ class TestInputHandling(_RangeRingsTestCase):
         result = self._run(layer)
 
         self.assertEqual(result.crs().authid(), "EPSG:4326")
+
+
+class TestMultipointFeatures(_RangeRingsTestCase):
+
+    """
+    One ring per POINT, not per feature. Until 2026-12-20 a
+    multipoint feature got a single ring at the centroid of its
+    points - which, for two bases on either side of a gulf, is in the
+    sea, around neither of them. Found in review.
+    """
+
+    def _multipoint(self, coordinates):
+
+        layer = QgsVectorLayer(
+            "MultiPoint?crs=EPSG:4326", "bases", "memory"
+        )
+
+        layer.startEditing()
+
+        feature = QgsFeature(layer.fields())
+
+        feature.setGeometry(
+            QgsGeometry.fromMultiPointXY(
+                [QgsPointXY(x, y) for x, y in coordinates]
+            )
+        )
+
+        layer.addFeature(feature)
+        layer.commitChanges()
+
+        return layer
+
+
+    def test_each_point_of_a_multipoint_gets_its_own_ring(self):
+
+        bases = [(36.0, -1.0), (44.0, -1.0)]
+
+        result = self._run(
+            self._multipoint(bases), RADII="100", MERGE=False
+        )
+
+        self.assertEqual(result.featureCount(), 2)
+
+        for longitude, latitude in bases:
+
+            self.assertTrue(
+                any(
+                    feature.geometry().contains(
+                        QgsGeometry.fromPointXY(
+                            QgsPointXY(longitude, latitude)
+                        )
+                    )
+                    for feature in result.getFeatures()
+                ),
+                f"no ring around {longitude}, {latitude}"
+            )
+
+
+    def test_nothing_is_drawn_around_the_centroid_between_them(self):
+
+        result = self._run(
+            self._multipoint([(36.0, -1.0), (44.0, -1.0)]),
+            RADII="100",
+            MERGE=False
+        )
+
+        between = QgsGeometry.fromPointXY(QgsPointXY(40.0, -1.0))
+
+        self.assertFalse(
+            any(
+                feature.geometry().contains(between)
+                for feature in result.getFeatures()
+            )
+        )
 
 
 class TestColourOptions(QgisTestCase):

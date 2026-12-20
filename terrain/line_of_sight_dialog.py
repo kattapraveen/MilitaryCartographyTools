@@ -350,7 +350,11 @@ def generate_from_dialog_values(iface, values):
 
         iface.messageBar().pushWarning(
             "Military Cartography Tools",
-            "Observer or target point falls outside the DEM's coverage."
+            "Observer or target point falls outside the DEM's coverage. "
+            "Line of Sight reads one DEM layer, so both points have to "
+            "be on it - if they stand on neighbouring tiles, join the "
+            "tiles with Terrain Analysis > DEM Mosaic and check "
+            "against that."
         )
 
         return None

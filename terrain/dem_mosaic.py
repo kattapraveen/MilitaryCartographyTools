@@ -32,19 +32,51 @@ refuse the inputs that produce a mosaic that looks right and is not:
 - Tiles in different coordinate systems. gdalbuildvrt skips the odd
   ones with a warning in a log nobody reads, and hands back a mosaic
   with a hole in it.
+- Tiles whose bands are described differently inside their files -
+  a different number type, or a different "colour interpretation".
+  The second sounds irrelevant to a DEM and is the one that bites:
+  a GeoTIFF's single band is marked Gray, and the same heights held
+  in a GeoPackage, DTED or .hgt file are marked Undefined.
+  gdalbuildvrt will not join the two, skips the odd one with a
+  warning, and QGIS reports "Process completed successfully". Found
+  2026-11-13 against a real pair cut from the Tanzania DEM, one
+  GeoTIFF and one GeoPackage: this tool, as first written, handed
+  back a valid mosaic of one tile and said nothing.
 - Tiles that do not fill their bounding rectangle. The hole is
   NoData, and viewshed._clamp_to_sea_level() reads NoData as sea
   level - so analysis over the gap sees flat open water where there
   is simply no data. That one is a warning rather than a refusal,
   because an L-shaped holding is a legitimate thing to have.
 
+Those are the skips known about. gdalbuildvrt has others, and may
+grow more, so nothing here relies on having listed them all: after
+the mosaic is built, build_dem_mosaic() reads it back and refuses
+unless every tile it was given is actually in it. See
+tiles_left_out().
+
 Military Cartography Tools
 """
+
+import os
+
+# Bandit flags this import (B405) and the parse in tiles_left_out()
+# (B314) as XML from an untrusted source. It is not: the only file
+# ever parsed is the .vrt gdal:buildvirtualraster has just written
+# from the tiles the user picked, read back to check none was
+# dropped. And the expat QGIS ships (2.7.4 with 3.44.12, 2.8.3 with
+# 4.2.2) has refused runaway entity expansion since 2.4, while
+# ElementTree never fetches external entities. Asking GDAL for the
+# VRT's file list instead was tried and rejected 2026-12-20: it adds
+# each source's sidecar files, which breaks the source count the
+# last check in tiles_left_out() depends on. Bandit reads `nosec`
+# only from the flagged line itself, hence the two markers.
+import xml.etree.ElementTree as ElementTree  # nosec B405
 
 import processing
 
 from qgis.core import (
     QgsGeometry,
+    QgsProviderRegistry,
     QgsRasterLayer,
 )
 
@@ -75,8 +107,15 @@ def distinct_tiles(layers):
 
     """
     `layers` with repeats removed, keeping the first of each and the
-    order they came in. The same file picked twice is easy to do in a
-    multiple-layer picker and is not an error worth stopping for.
+    order they came in. The same raster picked twice is easy to do in
+    a multiple-layer picker and is not an error worth stopping for.
+
+    "The same raster" is judged as check_tiles() judges it - the real
+    file, plus the archive member or GeoPackage table inside it - not
+    by comparing source strings. Until 2026-12-20 it compared the
+    strings, so one file reached through two spellings of its path (a
+    symlinked folder, say) survived as two tiles and was then refused
+    by check_tiles() as "two rasters kept in one GeoPackage".
     """
 
     seen = set()
@@ -87,12 +126,12 @@ def distinct_tiles(layers):
         if layer is None:
             continue
 
-        source = layer.source()
+        identity = _raster_of(layer.source())
 
-        if source in seen:
+        if identity in seen:
             continue
 
-        seen.add(source)
+        seen.add(identity)
         distinct.append(layer)
 
     return distinct
@@ -115,11 +154,11 @@ def check_tiles(layers):
     tool, unless `layers` can be joined into one honest mosaic.
 
     Fewer than two is refused because a mosaic of one tile is the
-    tile. An unreadable tile and a mixed band count are refused
-    because gdalbuildvrt drops such tiles and carries on. A mixed
-    coordinate system is refused for the same reason and is the one
-    that actually happens: it names which tiles are in which, so the
-    odd ones can be found.
+    tile. Everything else is refused because gdalbuildvrt drops such
+    tiles and carries on: an unreadable tile, two rasters in one
+    file, a mixed coordinate system, a mixed band count, and bands
+    that differ in number type or colour interpretation. Each names
+    the tiles concerned, so the odd ones can be found.
     """
 
     if len(layers) < 2:
@@ -138,6 +177,50 @@ def check_tiles(layers):
         raise ValueError(
             f"{_named(unreadable)} cannot be read as a raster. Check "
             "it opens on its own before joining it to anything."
+        )
+
+    # Before the same-file check, so a zip of tiles is told the real
+    # reason rather than the GeoPackage one. QGIS's own
+    # gdal:buildvirtualraster writes a tile inside an archive to
+    # GDAL's input list as the archive alone - the member name is
+    # dropped - so GDAL is asked to open the zip itself, cannot, and
+    # builds nothing. Measured 2026-12-20 on QGIS 4.2.2 and 3.44.12;
+    # gdal.BuildVRT() called directly joins the same members fine,
+    # which is how the first fix for this went wrong.
+    archived = [
+        layer for layer in layers
+        if _archive_member(layer.source())
+    ]
+
+    if archived:
+
+        raise ValueError(
+            f"{_named(archived)} "
+            f"{'is' if len(archived) == 1 else 'are'} still inside "
+            "a compressed archive. QGIS can show a tile straight "
+            "from a zip, but the tool that builds the mosaic is "
+            "handed the archive rather than the tile inside it, and "
+            "cannot open that. Extract the tiles to a folder, load "
+            "them from there, and join those."
+        )
+
+    by_file = {}
+
+    for layer in layers:
+        by_file.setdefault(_file_of(layer.source()), []).append(layer)
+
+    sharing = [
+        members for members in by_file.values() if len(members) > 1
+    ]
+
+    if sharing:
+
+        raise ValueError(
+            f"{_named(sharing[0])} are stored in the same file. "
+            "GDAL's tools are handed the file, not the raster "
+            "inside it, so they cannot join two rasters kept in one "
+            "GeoPackage. Save each as its own GeoTIFF - right-click "
+            "the layer > Export > Save As - and join those."
         )
 
     by_crs = {}
@@ -174,6 +257,181 @@ def check_tiles(layers):
             "one band; check that nothing else was picked by "
             "mistake."
         )
+
+    # Each with its own cure. Until 2026-12-20 the two shared one
+    # message, written for the colour interpretation case - "save the
+    # odd ones as GeoTIFF" - which does nothing for the commonest
+    # number-type clash there is: Int16 SRTM next to Float32
+    # Copernicus, both already GeoTIFF.
+    for describe, what, cure in (
+        (
+            _number_type,
+            "kind of number",
+            "It usually means the tiles came from different sources - "
+            "SRTM stores whole metres, Copernicus decimals. Convert "
+            "every tile to decimals with Raster > Conversion > "
+            "Translate (Convert Format), choosing Float32 as the "
+            "output data type, and join those; nothing is lost going "
+            "that way round."
+        ),
+        (
+            _colour_interpretation,
+            "colour interpretation",
+            "It usually means the tiles are in different file "
+            "formats. Save every tile that is not already a GeoTIFF "
+            "as one - right-click the layer > Export > Save As, "
+            "format GeoTIFF - and join those."
+        ),
+    ):
+
+        by_description = {}
+
+        for layer in layers:
+            by_description.setdefault(describe(layer), []).append(layer)
+
+        if len(by_description) > 1:
+
+            described = "; ".join(
+                f"{_named(members)} as {description}"
+                for description, members in by_description.items()
+            )
+
+            raise ValueError(
+                "These DEM tiles do not all describe their heights "
+                f"the same way inside their files - the {what} "
+                f"differs: {described}. GDAL will not join tiles "
+                "that differ in it; it leaves the odd ones out and "
+                f"reports success. {cure}"
+            )
+
+
+def _number_type(layer):
+
+    """The band's data type as a word - Int16, Float32 and so on."""
+
+    data_type = layer.dataProvider().dataType(1)
+
+    return getattr(data_type, "name", None) or str(int(data_type))
+
+
+def _colour_interpretation(layer):
+
+    """
+    The band's colour interpretation as GDAL names it - "Gray" for a
+    single-band GeoTIFF, "Undefined" for the same heights in most
+    other formats. Meaningless for elevation, and one of the things
+    gdalbuildvrt silently skips a tile over.
+    """
+
+    return layer.dataProvider().colorInterpretationName(1) or "Undefined"
+
+
+def _file_of(source):
+
+    """
+    The file GDAL is handed for a raster source string: the real path
+    on disk, plus the member inside it when the file is an archive. A
+    raster in a GeoPackage is addressed as GPKG:<file>:<table>, a tile
+    in a zip as /vsizip/<file>/<member>; the provider registry knows
+    how to take both apart.
+
+    Two tables of one GeoPackage give the same answer - that is the
+    point, since gdalbuildvrt is handed the .gpkg and cannot tell
+    them apart. Two members of one zip do NOT: they are different
+    files, and distinct_tiles() must not merge them. Until 2026-12-20
+    the member was dropped here, and two tiles from one zip were
+    refused as "two rasters kept in one GeoPackage". They are still
+    refused - see check_tiles() - but for the real reason.
+    """
+
+    parts = QgsProviderRegistry.instance().decodeUri("gdal", source)
+
+    path = os.path.realpath(parts.get("path") or source)
+
+    return (
+        (parts.get("vsiPrefix") or "")
+        + path
+        + (parts.get("vsiSuffix") or "")
+    )
+
+
+def _archive_member(source):
+
+    """
+    The member's path inside an archive when `source` is a tile read
+    straight out of one (/vsizip/, /vsitar/ and the like), or an
+    empty string when it is an ordinary file.
+    """
+
+    return QgsProviderRegistry.instance().decodeUri(
+        "gdal", source
+    ).get("vsiSuffix") or ""
+
+
+def _raster_of(source):
+
+    """
+    One raster's identity: its file as _file_of() gives it, and the
+    table inside that file when there is one. Two GeoPackage tables
+    share a file but are different rasters.
+    """
+
+    table = QgsProviderRegistry.instance().decodeUri(
+        "gdal", source
+    ).get("layerName") or ""
+
+    return _file_of(source), table
+
+
+def tiles_left_out(mosaic_path, layers):
+
+    """
+    The tiles among `layers` that the mosaic at mosaic_path does NOT
+    contain - an empty list when all of them are in it.
+
+    gdalbuildvrt skips any tile it will not join, prints a warning,
+    and exits successfully; QGIS then reports the run as completed.
+    check_tiles() refuses the reasons known about, in words. This is
+    the net under it for every other reason, present and future: it
+    reads the mosaic's own list of sources back and compares.
+
+    Matched by file. Two tiles that are two tables of one GeoPackage
+    share a file and cannot be told apart that way, so a short count
+    with every file present reports the tiles sharing a file.
+    """
+
+    vrt_directory = os.path.dirname(os.path.abspath(mosaic_path))
+
+    present = []
+
+    # nosec: our own freshly written .vrt - see the import's note.
+    vrt = ElementTree.parse(mosaic_path)  # nosec B314
+
+    for element in vrt.iter("SourceFilename"):
+
+        source = (element.text or "").strip()
+
+        if element.get("relativeToVRT") == "1":
+            source = os.path.join(vrt_directory, source)
+
+        present.append(_file_of(source))
+
+    left_out = [
+        layer for layer in layers
+        if _file_of(layer.source()) not in present
+    ]
+
+    if left_out or len(present) >= len(layers):
+        return left_out
+
+    # Fewer sources than tiles, yet every file is there: tiles that
+    # share one file, of which only some made it in.
+    files = [_file_of(layer.source()) for layer in layers]
+
+    return [
+        layer for layer in layers
+        if files.count(_file_of(layer.source())) > 1
+    ]
 
 
 def uncovered_fraction(layers):
@@ -270,9 +528,33 @@ def build_dem_mosaic(layers, destination, feedback=None, context=None):
             "Could not join the DEM tiles: gdal:buildvirtualraster "
             f"left nothing readable at {written or destination}. "
             "Check the folder exists and is writable, and that every "
-            "tile is a file on disk - a raster stored inside a "
-            "GeoPackage is one known case GDAL's tools cannot read "
-            "from here."
+            "tile is a file on disk."
+        )
+
+    left_out = tiles_left_out(written, layers)
+
+    if left_out:
+
+        # An incomplete mosaic left where the user asked for a
+        # mosaic is worse than none: it opens, it looks right, and
+        # every analysis run against it stops at a tile edge the
+        # user believes is gone.
+        try:
+            os.remove(written)
+
+        except OSError:
+            pass
+
+        raise ValueError(
+            f"GDAL left {_named(left_out)} out of the mosaic, "
+            "without stopping and without saying why here - the "
+            "reason is in the log above, on a line containing "
+            "\"Skipping\". The incomplete mosaic has been removed "
+            "rather than kept. The usual cure is to save the tiles "
+            "it left out as GeoTIFF - right-click the layer > "
+            "Export > Save As - and join those. Two rasters stored "
+            "in the SAME GeoPackage cannot be joined from there at "
+            "all, and need exporting for the same reason."
         )
 
     return written
